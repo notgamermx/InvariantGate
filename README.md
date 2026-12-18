@@ -47,17 +47,6 @@ Open **https://invariantgate.notgamermx.workers.dev** and sign in with GitHub to
 
 ---
 
-## Local Development
-
-```bash
-npm install
-npm run build
-npm test
-npm run dev
-```
-
----
-
 ## License
 
 MIT — see [LICENSE](LICENSE).
