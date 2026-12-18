@@ -6,21 +6,24 @@
   "scripts": {
     "dev": "react-router dev",
     "build": "react-router build",
-    "start": "react-router-serve ./build/server/index.js",
-    "typecheck": "react-router typegen && tsc"
+    "preview": "npm run build && vite preview",
+    "deploy": "npm run build && wrangler deploy",
+    "cf-typegen": "wrangler types && react-router typegen",
+    "typecheck": "npm run cf-typegen && tsc"
   },
   "dependencies": {
     "@invariantgate/core": "*",
-    "@react-router/node": "^7.5.0",
-    "@react-router/serve": "^7.5.0",
+    "@supabase/ssr": "^0.6.1",
+    "@supabase/supabase-js": "^2.49.4",
     "isbot": "^5.1.22",
     "lucide-react": "^0.483.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-router": "^7.5.0"
+    "react-router": "^7.13.1"
   },
   "devDependencies": {
-    "@react-router/dev": "^7.5.0",
+    "@cloudflare/vite-plugin": "^1.13.0",
+    "@react-router/dev": "^7.13.1",
     "@types/node": "^22.13.10",
     "@types/react": "^19.0.8",
     "@types/react-dom": "^19.0.4",
@@ -28,7 +31,8 @@
     "postcss": "^8.5.3",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.8.2",
-    "vite": "^6.2.0",
-    "vite-tsconfig-paths": "^5.1.4"
+    "vite": "^7.0.0",
+    "vite-tsconfig-paths": "^5.1.4",
+    "wrangler": "^4.176.0"
   }
 }

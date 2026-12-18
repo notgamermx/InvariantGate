@@ -1,6 +1,8 @@
 node_modules/
 .react-router/
 .next/
+.wrangler/
+.dev.vars*
 build/
 dist/
 data/*.db

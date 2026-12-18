@@ -1,22 +1,21 @@
-import fs from "node:fs";
-import path from "node:path";
 import React, { useEffect, useState } from "react";
-import { useLoaderData } from "react-router";
-import type { MetaFunction } from "react-router";
-import {
-  loadReviewerConfig,
-  type EvaluationResult,
-  type ReviewerConfig,
-  type TruthGraphSnapshot,
-} from "@invariantgate/core";
+import { Form, Link, useLoaderData } from "react-router";
+import type { LoaderFunctionArgs, MetaFunction } from "react-router";
+import type {
+  EvaluationResult,
+  ReviewerConfig,
+  TruthGraphSnapshot,
+} from "@invariantgate/core/edge";
 import {
   Activity,
   ArrowUpRight,
   Bot,
   FolderSearch,
   GitPullRequest,
+  Github,
   HelpCircle,
   LayoutGrid,
+  LogOut,
   MessageSquare,
   PanelLeft,
   Search,
@@ -29,7 +28,14 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { getStore } from "~/lib/store.server";
+import { getD1Store } from "~/lib/d1-store.server";
+import {
+  getAuthUser,
+  getGitHubTokenFromCookie,
+  isSupabaseConfigured,
+  type SupabaseEnv,
+} from "~/lib/supabase.server";
+import type { TurnstileEnv } from "~/lib/turnstile.server";
 import DiffViewer from "~/components/DiffViewer";
 import ReviewSummaryCard from "~/components/ReviewSummaryCard";
 import VerifyGraphPage from "~/components/VerifyGraphPage";
@@ -37,32 +43,71 @@ import SecureRulesStudio from "~/components/SecureRulesStudio";
 import AutomationsPage from "~/components/AutomationsPage";
 import McpConsolePage from "~/components/McpConsolePage";
 import SettingsPage from "~/components/SettingsPage";
+import TurnstileWidget from "~/components/TurnstileWidget";
+
+const DEFAULT_WORKFLOW_YAML = `name: InvariantGate PR Reviewer
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+jobs:
+  review-pr:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - run: npm ci && npm run build:core && npm run build:cli
+      - env:
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: \${{ github.repository }}
+          PR_NUMBER: \${{ github.event.pull_request.number }}
+          AI_BASE_URL: \${{ vars.AI_BASE_URL || 'https://api.openai.com/v1' }}
+          AI_MODEL: \${{ vars.AI_MODEL || 'gpt-4o-mini' }}
+          AI_API_KEY: \${{ secrets.AI_API_KEY }}
+        run: node packages/cli/dist/index.js check --repo . --github-repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --post-review`;
 
 export const meta: MetaFunction = () => [
   { title: "InvariantGate — Cognitive PR & System-Invariant Reviewer" },
   {
     name: "description",
     content:
-      "OpenAI-compatible PR reviewer with Tree-sitter WASM AST checks, .reviewer.yml rules, SQLite System Truth Graph, and MCP server.",
+      "OpenAI-compatible PR reviewer with deterministic AST checks, .reviewer.yml rules, Cloudflare D1 System Truth Graph, and MCP server.",
   },
 ];
 
-export async function loader() {
-  const store = getStore();
-  const repoRoot = path.resolve(process.cwd(), "../..");
-  const { config, sourcePath } = loadReviewerConfig(repoRoot);
-  const workflowPath = path.join(repoRoot, ".github", "workflows", "invariantgate.yml");
-  const workflowExists = fs.existsSync(workflowPath);
-  const workflowYaml = workflowExists ? fs.readFileSync(workflowPath, "utf8") : "";
+export async function loader({ request, context }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as Env & SupabaseEnv & TurnstileEnv;
+  const store = await getD1Store(env.DB);
+  const [{ user }, initialSnapshot, initialEvaluations, initialReviewerConfig] = await Promise.all([
+    getAuthUser(request, env),
+    store.getSnapshot(),
+    store.getRecentEvaluations(50),
+    store.getReviewerConfig(),
+  ]);
 
   return {
-    initialSnapshot: store.getSnapshot(),
-    initialEvaluations: store.getRecentEvaluations(50),
-    initialReviewerConfig: config,
-    reviewerConfigExists: Boolean(sourcePath),
-    workflowExists,
-    workflowYaml,
-    dbPath: store.dbPath,
+    user,
+    hasOAuthGitHubToken: Boolean(getGitHubTokenFromCookie(request)),
+    supabaseConfigured: isSupabaseConfigured(env),
+    turnstileSiteKey: env.TURNSTILE_SITE_KEY ?? "",
+    turnstileEnabled: Boolean(env.TURNSTILE_SECRET && env.TURNSTILE_SITE_KEY),
+    initialSnapshot,
+    initialEvaluations,
+    initialReviewerConfig,
+    reviewerConfigExists: true,
+    workflowExists: true,
+    workflowYaml: DEFAULT_WORKFLOW_YAML,
+    dbPath: isSupabaseConfigured(env)
+      ? "Supabase Postgres + Cloudflare D1"
+      : "Cloudflare D1 (invariantgate-db)",
   };
 }
 
@@ -77,6 +122,10 @@ type NavSection =
 
 export default function HomeRoute() {
   const {
+    user,
+    hasOAuthGitHubToken,
+    turnstileSiteKey,
+    turnstileEnabled,
     initialSnapshot,
     initialEvaluations,
     initialReviewerConfig,
@@ -85,6 +134,9 @@ export default function HomeRoute() {
     workflowYaml,
     dbPath,
   } = useLoaderData<typeof loader>();
+
+  const [turnstileToken, setTurnstileToken] = useState<string>("");
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState<number>(0);
 
   const [section, setSection] = useState<NavSection>("review");
   const [reviewSubTab, setReviewSubTab] = useState<"overview" | "check-pr">("overview");
@@ -105,6 +157,70 @@ export default function HomeRoute() {
   const [ghPrNumber, setGhPrNumber] = useState<string>("");
   const [ghToken, setGhToken] = useState<string>("");
   const [postComment, setPostComment] = useState<boolean>(false);
+  const [manualRepoMode, setManualRepoMode] = useState<boolean>(false);
+  const [userRepos, setUserRepos] = useState<
+    Array<{ id: number; fullName: string; isPrivate: boolean }>
+  >([]);
+  const [loadingRepos, setLoadingRepos] = useState<boolean>(false);
+  const [repoPulls, setRepoPulls] = useState<
+    Array<{ number: number; title: string; state: string; draft: boolean; author: string }>
+  >([]);
+  const [loadingPulls, setLoadingPulls] = useState<boolean>(false);
+
+  // Auto-load signed-in user's GitHub repositories
+  useEffect(() => {
+    if (!hasOAuthGitHubToken) return;
+    let cancelled = false;
+    setLoadingRepos(true);
+    fetch("/api/github/repos")
+      .then((r) => r.json())
+      .then((data: any) => {
+        if (cancelled) return;
+        if (Array.isArray(data.repos)) {
+          setUserRepos(data.repos);
+          if (data.repos.length > 0 && !ghRepo) {
+            setGhRepo(data.repos[0].fullName);
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingRepos(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasOAuthGitHubToken]);
+
+  // Auto-load Pull Requests whenever a repository is selected
+  useEffect(() => {
+    if (!hasOAuthGitHubToken || manualRepoMode || !ghRepo || !/^[^/\s]+\/[^/\s]+$/.test(ghRepo)) {
+      setRepoPulls([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingPulls(true);
+    fetch(`/api/github/pulls?repo=${encodeURIComponent(ghRepo)}`)
+      .then((r) => r.json())
+      .then((data: any) => {
+        if (cancelled) return;
+        if (Array.isArray(data.pulls)) {
+          setRepoPulls(data.pulls);
+          if (data.pulls.length > 0) {
+            setGhPrNumber(String(data.pulls[0].number));
+          } else {
+            setGhPrNumber("");
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingPulls(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasOAuthGitHubToken, manualRepoMode, ghRepo]);
 
   // OpenAI-compatible AI Provider Settings (persisted in localStorage)
   const [aiBaseUrl, setAiBaseUrl] = useState<string>(
@@ -225,9 +341,11 @@ export default function HomeRoute() {
           aiBaseUrl: useAi ? aiBaseUrl.trim() : undefined,
           aiApiKey: aiApiKey.trim() || undefined,
           aiModel: useAi ? aiModel.trim() : undefined,
+          turnstileToken: turnstileToken || undefined,
         }),
       });
-      const data = await res.json();
+      setTurnstileResetSignal((n) => n + 1);
+      const data = (await res.json()) as any;
       if (!res.ok) {
         setNotice({ kind: "error", text: data.error ?? "Failed to check GitHub PR" });
         return;
@@ -285,7 +403,7 @@ export default function HomeRoute() {
           },
         }),
       });
-      const data = await res.json();
+      const data = (await res.json()) as any;
       if (data.snapshot) setSnapshot(data.snapshot);
       if (data.allEvaluations) setEvaluations(data.allEvaluations);
       if (data.evaluation) setSelectedEvalId(data.evaluation.id);
@@ -303,7 +421,7 @@ export default function HomeRoute() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
       });
-      const data = await res.json();
+      const data = (await res.json()) as any;
       if (!res.ok) {
         setNotice({ kind: "error", text: data.error ?? "Repo scan failed" });
         return;
@@ -326,7 +444,7 @@ export default function HomeRoute() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ questionId, optionId, actor: ownerHandle }),
       });
-      const data = await res.json();
+      const data = (await res.json()) as any;
       if (data.snapshot) setSnapshot(data.snapshot);
       if (data.resolution?.compiledInvariantCode) {
         setNotice({
@@ -346,7 +464,7 @@ export default function HomeRoute() {
     setLoading(true);
     try {
       const res = await fetch("/api/reset", { method: "POST" });
-      const data = await res.json();
+      const data = (await res.json()) as any;
       setSnapshot(data.snapshot);
       setEvaluations([]);
       setAiSummary(null);
@@ -524,8 +642,55 @@ export default function HomeRoute() {
           </button>
 
           {!sidebarCollapsed && (
+            <div className="pt-2 border-t border-[#1E1E22] mt-2">
+              {user ? (
+                <div className="flex items-center justify-between gap-2 px-1.5 py-1">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {user.avatarUrl ? (
+                      <img
+                        src={user.avatarUrl}
+                        alt={user.login}
+                        className="h-6 w-6 rounded-full border border-[#2C2C34] shrink-0"
+                      />
+                    ) : (
+                      <div className="h-6 w-6 rounded-full bg-[#222228] flex items-center justify-center text-[10px] font-mono text-white shrink-0">
+                        {user.login.slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-white truncate">{user.name}</div>
+                      <div className="text-[10px] font-mono text-[#7E7E87] truncate">
+                        @{user.login}
+                      </div>
+                    </div>
+                  </div>
+                  <Form method="post" action="/auth/logout">
+                    <button
+                      type="submit"
+                      className="p-1 text-[#7E7E87] hover:text-white transition"
+                      title="Sign out"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                    </button>
+                  </Form>
+                </div>
+              ) : (
+                <Link
+                  to="/login"
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg bg-[#16161B] border border-[#26262E] hover:border-[#3E3E4A] text-xs text-white transition"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Github className="h-3.5 w-3.5" />
+                    Sign in with GitHub
+                  </span>
+                </Link>
+              )}
+            </div>
+          )}
+
+          {!sidebarCollapsed && (
             <div className="flex items-center justify-between px-2.5 pt-2 text-[11px] text-[#6E6E77]">
-              <span className="font-mono truncate">SQLite · WASM</span>
+              <span className="font-mono truncate">Workers · D1</span>
               <button
                 onClick={handleClearDb}
                 className="text-[#6E6E77] hover:text-[#E5484D] transition"
@@ -670,30 +835,136 @@ export default function HomeRoute() {
                   </div>
 
                   <form onSubmit={handleCheckGitHubPr} className="space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <input
-                        type="text"
-                        placeholder="owner/repo or https://github.com/owner/repo"
-                        value={ghRepo}
-                        onChange={(e) => handleRepoInputChange(e.target.value)}
-                        className="sm:col-span-2 h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white placeholder-[#5E5E68]"
-                      />
-                      <input
-                        type="number"
-                        placeholder="PR #"
-                        value={ghPrNumber}
-                        onChange={(e) => setGhPrNumber(e.target.value)}
-                        className="h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white placeholder-[#5E5E68]"
-                      />
-                    </div>
+                    {hasOAuthGitHubToken && !manualRepoMode ? (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="inline-flex items-center gap-1.5 text-[#4CC38A] font-mono">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#30A46C]" />
+                            Connected as @{user?.login ?? "github"}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setManualRepoMode(true)}
+                            className="text-[#8E8E98] hover:text-white transition"
+                          >
+                            Enter URL manually
+                          </button>
+                        </div>
 
-                    <input
-                      type="password"
-                      placeholder="GITHUB_TOKEN (optional for public repos; required to post inline comments)"
-                      value={ghToken}
-                      onChange={(e) => setGhToken(e.target.value)}
-                      className="w-full h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white placeholder-[#5E5E68]"
-                    />
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-mono text-[#8E8E98]">Repository</label>
+                          <select
+                            value={ghRepo}
+                            onChange={(e) => setGhRepo(e.target.value)}
+                            disabled={loadingRepos}
+                            className="w-full h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white"
+                          >
+                            {loadingRepos ? (
+                              <option value="">Loading your GitHub repositories...</option>
+                            ) : userRepos.length === 0 ? (
+                              <option value="">No repositories found</option>
+                            ) : (
+                              userRepos.map((r) => (
+                                <option key={r.id} value={r.fullName}>
+                                  {r.fullName} {r.isPrivate ? "(private)" : "(public)"}
+                                </option>
+                              ))
+                            )}
+                          </select>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-mono text-[#8E8E98]">Pull Request</label>
+                          {repoPulls.length > 0 ? (
+                            <select
+                              value={ghPrNumber}
+                              onChange={(e) => setGhPrNumber(e.target.value)}
+                              disabled={loadingPulls}
+                              className="w-full h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white"
+                            >
+                              {repoPulls.map((p) => (
+                                <option key={p.number} value={String(p.number)}>
+                                  #{p.number} [{p.state}] {p.title}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              type="number"
+                              placeholder={
+                                loadingPulls
+                                  ? "Loading pull requests..."
+                                  : "No recent PRs found — enter PR # manually"
+                              }
+                              value={ghPrNumber}
+                              onChange={(e) => setGhPrNumber(e.target.value)}
+                              className="w-full h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white placeholder-[#5E5E68]"
+                            />
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        {hasOAuthGitHubToken && (
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => setManualRepoMode(false)}
+                              className="text-[11px] text-[#8E8E98] hover:text-white transition"
+                            >
+                              ← Pick from my GitHub repos
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <input
+                            type="text"
+                            placeholder="owner/repo or https://github.com/owner/repo"
+                            value={ghRepo}
+                            onChange={(e) => handleRepoInputChange(e.target.value)}
+                            className="sm:col-span-2 h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white placeholder-[#5E5E68]"
+                          />
+                          <input
+                            type="number"
+                            placeholder="PR #"
+                            value={ghPrNumber}
+                            onChange={(e) => setGhPrNumber(e.target.value)}
+                            className="h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white placeholder-[#5E5E68]"
+                          />
+                        </div>
+
+                        {!hasOAuthGitHubToken && (
+                          <div className="space-y-2">
+                            <input
+                              type="password"
+                              placeholder="GITHUB_TOKEN (optional for public repos)"
+                              value={ghToken}
+                              onChange={(e) => setGhToken(e.target.value)}
+                              className="w-full h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white placeholder-[#5E5E68]"
+                            />
+                            <div className="text-center text-[11px] text-[#7E7E87]">
+                              Or{" "}
+                              <Link to="/login" className="text-white underline hover:text-[#F97316]">
+                                sign in with GitHub
+                              </Link>{" "}
+                              to select your repos directly without any token.
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+
+                    {turnstileSiteKey && (
+                      <div className="pt-1">
+                        <TurnstileWidget
+                          siteKey={turnstileSiteKey}
+                          action="check_pr"
+                          resetSignal={turnstileResetSignal}
+                          onToken={setTurnstileToken}
+                        />
+                      </div>
+                    )}
 
                     <div className="flex items-center justify-between pt-1">
                       <label className="inline-flex items-center gap-2 text-xs text-[#A1A1AA] select-none cursor-pointer">
@@ -718,7 +989,7 @@ export default function HomeRoute() {
                     <div className="pt-2 flex justify-center">
                       <button
                         type="submit"
-                        disabled={loading}
+                        disabled={loading || (turnstileEnabled && !turnstileToken)}
                         className="h-9 px-5 rounded-lg bg-white hover:bg-neutral-200 text-[#0B0B0D] text-[13px] font-medium transition disabled:opacity-50"
                       >
                         {loading ? "Analyzing PR..." : "Run InvariantGate"}

@@ -55,7 +55,7 @@ export default function SettingsPage({
           model: aiModel,
         }),
       });
-      const data = await res.json();
+      const data = (await res.json()) as any;
       if (data.ok) {
         setTestResult({
           ok: true,

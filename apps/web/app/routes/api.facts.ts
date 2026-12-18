@@ -1,8 +1,8 @@
 import type { ActionFunctionArgs } from "react-router";
-import type { EntityType, FactStatus } from "@invariantgate/core";
-import { getStore } from "~/lib/store.server";
+import type { EntityType, FactStatus } from "@invariantgate/core/edge";
+import { getD1Store } from "~/lib/d1-store.server";
 
-export async function action({ request }: ActionFunctionArgs) {
+export async function action({ request, context }: ActionFunctionArgs) {
   try {
     const body = (await request.json()) as {
       entityName?: string;
@@ -26,22 +26,22 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
-    const store = getStore();
+    const store = await getD1Store(context.cloudflare.env.DB);
     const now = new Date().toISOString();
     const type: EntityType = body.entityType ?? "service";
     const prefix = type === "endpoint" ? "ep:" : type === "cache" ? "cache:" : "svc:";
     const entityId = name.startsWith(prefix) ? name : `${prefix}${name}`;
 
-    store.upsertEntity({
+    await store.upsertEntity({
       id: entityId,
       name,
       type,
-      description: body.notes?.trim() || `Recorded via System Truth Graph UI`,
+      description: body.notes?.trim() || "Recorded via System Truth Graph UI",
       ownerHandle: body.ownerHandle?.trim() || "@codeowners",
       createdAt: now,
     });
 
-    const existing = store.resolveTruth(entityId, predicate);
+    const existing = await store.resolveTruth(entityId, predicate);
     const newFact = {
       id: `fact-ui-${Date.now()}`,
       entityId,
@@ -57,15 +57,15 @@ export async function action({ request }: ActionFunctionArgs) {
     };
 
     if (existing.active && newFact.status === "ACTIVE") {
-      store.supersedeFact(existing.active.id, newFact);
+      await store.supersedeFact(existing.active.id, newFact);
     } else {
-      store.upsertFact(newFact);
+      await store.upsertFact(newFact);
     }
 
     return Response.json({
       ok: true,
       entityId,
-      snapshot: store.getSnapshot(),
+      snapshot: await store.getSnapshot(),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to save fact";

@@ -35,7 +35,7 @@ export default function SecureRulesStudio({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ type: "toggle_invariant", code, active }),
       });
-      const data = await res.json();
+      const data = (await res.json()) as any;
       if (data.snapshot) {
         onUpdated(data.snapshot, undefined, `${code} ${active ? "enabled" : "paused"}`);
       }
@@ -63,7 +63,7 @@ export default function SecureRulesStudio({
           },
         }),
       });
-      const data = await res.json();
+      const data = (await res.json()) as any;
       if (data.snapshot) {
         onUpdated(
           data.snapshot,
@@ -88,7 +88,7 @@ export default function SecureRulesStudio({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ type: "save_reviewer_config", config: nextConfig }),
       });
-      const data = await res.json();
+      const data = (await res.json()) as any;
       if (data.snapshot) {
         onUpdated(data.snapshot, data.config, msg);
       }

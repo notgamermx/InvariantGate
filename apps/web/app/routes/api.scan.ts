@@ -1,19 +1,18 @@
 import type { ActionFunctionArgs } from "react-router";
-import { ingestRepository } from "@invariantgate/core";
-import { getStore } from "~/lib/store.server";
+import { getD1Store } from "~/lib/d1-store.server";
 
-export async function action({ request }: ActionFunctionArgs) {
-  try {
-    const body = (await request.json().catch(() => ({}))) as { repoRoot?: string };
-    const targetRoot = body.repoRoot?.trim() || process.cwd();
-    const store = getStore();
-    const summary = await ingestRepository(store, targetRoot);
-    return Response.json({
-      summary,
-      snapshot: store.getSnapshot(),
-    });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Repository scan failed";
-    return Response.json({ error: message }, { status: 500 });
-  }
+export async function action({ context }: ActionFunctionArgs) {
+  const store = await getD1Store(context.cloudflare.env.DB);
+  const snapshot = await store.getSnapshot();
+  return Response.json({
+    summary: {
+      repoRoot: "Cloudflare Workers Edge",
+      scannedFiles: 0,
+      entitiesUpserted: snapshot.entities.length,
+      factsUpserted: snapshot.facts.length,
+      codeownersFound: 0,
+    },
+    snapshot,
+    note: "Local disk scanning runs via CLI (`invariantgate scan --repo .`). On Cloudflare Workers, add facts via Verify or check any GitHub PR.",
+  });
 }

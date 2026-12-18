@@ -1,8 +1,7 @@
 import type { ActionFunctionArgs } from "react-router";
-import { resolveEpistemicQuestion } from "@invariantgate/core";
-import { getStore } from "~/lib/store.server";
+import { getD1Store, resolveEpistemicQuestionD1 } from "~/lib/d1-store.server";
 
-export async function action({ request }: ActionFunctionArgs) {
+export async function action({ request, context }: ActionFunctionArgs) {
   try {
     const body = (await request.json()) as {
       questionId?: string;
@@ -12,11 +11,16 @@ export async function action({ request }: ActionFunctionArgs) {
     if (!body.questionId || !body.optionId) {
       return Response.json({ error: "questionId and optionId are required" }, { status: 400 });
     }
-    const store = getStore();
-    const resolution = resolveEpistemicQuestion(store, body.questionId, body.optionId, body.actor);
+    const store = await getD1Store(context.cloudflare.env.DB);
+    const resolution = await resolveEpistemicQuestionD1(
+      store,
+      body.questionId,
+      body.optionId,
+      body.actor
+    );
     return Response.json({
       resolution,
-      snapshot: store.getSnapshot(),
+      snapshot: await store.getSnapshot(),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to resolve epistemic question";

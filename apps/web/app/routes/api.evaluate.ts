@@ -1,8 +1,8 @@
 import type { ActionFunctionArgs } from "react-router";
-import { evaluatePullRequest, type PullRequestInput } from "@invariantgate/core";
-import { getStore } from "~/lib/store.server";
+import type { PullRequestInput } from "@invariantgate/core/edge";
+import { evaluatePullRequestD1, getD1Store } from "~/lib/d1-store.server";
 
-export async function action({ request }: ActionFunctionArgs) {
+export async function action({ request, context }: ActionFunctionArgs) {
   try {
     const body = (await request.json()) as { pr: PullRequestInput };
     if (!body.pr || !body.pr.filePath || typeof body.pr.diffCode !== "string") {
@@ -11,12 +11,12 @@ export async function action({ request }: ActionFunctionArgs) {
         { status: 400 }
       );
     }
-    const store = getStore();
-    const evaluation = await evaluatePullRequest(store, body.pr);
+    const store = await getD1Store(context.cloudflare.env.DB);
+    const evaluation = await evaluatePullRequestD1(store, body.pr);
     return Response.json({
       evaluation,
-      allEvaluations: store.getRecentEvaluations(50),
-      snapshot: store.getSnapshot(),
+      allEvaluations: await store.getRecentEvaluations(50),
+      snapshot: await store.getSnapshot(),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Evaluation failed";

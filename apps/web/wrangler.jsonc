@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "invariantgate",
+  "main": "./workers/app.ts",
+  "compatibility_date": "2026-12-18",
+  "upload_source_maps": true,
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "TURNSTILE_HOSTNAMES": "invariantgate.freefiredond.workers.dev"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "invariantgate-db",
+      "database_id": "7b3e124c-cc0f-4006-b595-5515de91750f",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

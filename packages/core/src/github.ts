@@ -1,5 +1,5 @@
 import type { AiReviewIssue, AiWalkthroughEntry } from "./aiReviewer.js";
-import { DEFAULT_IGNORE_PATTERNS, shouldIgnoreFile } from "./reviewerConfig.js";
+import { DEFAULT_IGNORE_PATTERNS, shouldIgnoreFile } from "./reviewerConfigPure.js";
 import type { EvaluationResult, PreMergeCheck, PullRequestInput } from "./types.js";
 
 export interface GitHubPrFile {

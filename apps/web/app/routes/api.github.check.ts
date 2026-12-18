@@ -3,17 +3,22 @@ import {
   buildFixAllPrompt,
   combineEvaluationMarkdown,
   computePreMergeChecks,
-  evaluatePullRequest,
   fetchGitHubPullRequest,
   formatInlineCommentBody,
   inferServiceIdFromPath,
-  loadReviewerConfig,
   postGitHubPullRequestReview,
   runAiDiffReview,
   type AiReviewIssue,
   type EvaluationResult,
-} from "@invariantgate/core";
-import { getStore } from "~/lib/store.server";
+} from "@invariantgate/core/edge";
+import { evaluatePullRequestD1, getD1Store } from "~/lib/d1-store.server";
+import {
+  createSupabaseServerClient,
+  getAuthUser,
+  getGitHubTokenFromCookie,
+  type SupabaseEnv,
+} from "~/lib/supabase.server";
+import { verifyTurnstileToken, type TurnstileEnv } from "~/lib/turnstile.server";
 
 function normalizeGitHubTarget(rawRepo?: string, rawPrNumber?: number | string): {
   repo: string;
@@ -38,7 +43,7 @@ function normalizeGitHubTarget(rawRepo?: string, rawPrNumber?: number | string):
   return { repo: cleaned, prNumber };
 }
 
-export async function action({ request }: ActionFunctionArgs) {
+export async function action({ request, context }: ActionFunctionArgs) {
   try {
     const body = (await request.json()) as {
       repo?: string;
@@ -48,10 +53,35 @@ export async function action({ request }: ActionFunctionArgs) {
       aiBaseUrl?: string;
       aiApiKey?: string;
       aiModel?: string;
+      turnstileToken?: string;
     };
 
+    const env = context.cloudflare.env as Env &
+      SupabaseEnv &
+      TurnstileEnv & {
+        GITHUB_TOKEN?: string;
+        AI_BASE_URL?: string;
+        AI_API_KEY?: string;
+        AI_MODEL?: string;
+      };
+
+    // Canonical Cloudflare Turnstile Siteverify (action: check_pr)
+    const botCheck = await verifyTurnstileToken({
+      request,
+      env,
+      token: body.turnstileToken,
+      expectedAction: "check_pr",
+    });
+    if (!botCheck.ok) {
+      return Response.json(
+        { error: botCheck.error ?? "Cloudflare bot verification failed." },
+        { status: 403 }
+      );
+    }
+
     const { repo, prNumber } = normalizeGitHubTarget(body.repo, body.prNumber);
-    const token = body.token?.trim() || process.env.GITHUB_TOKEN;
+    const oauthToken = getGitHubTokenFromCookie(request);
+    const token = body.token?.trim() || oauthToken || env.GITHUB_TOKEN;
 
     if (!repo || !/^[^/\s]+\/[^/\s]+$/.test(repo) || !Number.isInteger(prNumber) || prNumber <= 0) {
       return Response.json(
@@ -60,8 +90,8 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
-    const store = getStore();
-    const { config } = loadReviewerConfig(process.cwd());
+    const store = await getD1Store(env.DB);
+    const config = await store.getReviewerConfig();
     const { pr, files, ignoredFiles } = await fetchGitHubPullRequest(
       repo,
       prNumber,
@@ -86,7 +116,7 @@ export async function action({ request }: ActionFunctionArgs) {
         diffFilesForAi.push({ filename: file.filename, patch: file.patch, content: file.content });
       }
       if (file.language && file.content) {
-        const result = await evaluatePullRequest(store, {
+        const result = await evaluatePullRequestD1(store, {
           prNumber: pr.number,
           title: pr.title,
           author: `@${pr.user.login}`,
@@ -102,9 +132,9 @@ export async function action({ request }: ActionFunctionArgs) {
       }
     }
 
-    const aiBaseUrl = body.aiBaseUrl?.trim() || process.env.AI_BASE_URL || "";
-    const aiApiKey = body.aiApiKey?.trim() || process.env.AI_API_KEY || "";
-    const aiModel = body.aiModel?.trim() || process.env.AI_MODEL || "";
+    const aiBaseUrl = body.aiBaseUrl?.trim() || env.AI_BASE_URL || "";
+    const aiApiKey = body.aiApiKey?.trim() || env.AI_API_KEY || "";
+    const aiModel = body.aiModel?.trim() || env.AI_MODEL || "";
     const isLocalProvider = /localhost|127\.0\.0\.1/i.test(aiBaseUrl);
 
     let aiSummary: string | undefined;
@@ -123,8 +153,8 @@ export async function action({ request }: ActionFunctionArgs) {
           prBody: pr.body ?? "",
           files: diffFilesForAi,
           config,
-          activeFacts: store.getFacts(),
-          activeInvariants: store.getInvariants(true),
+          activeFacts: await store.getFacts(),
+          activeInvariants: await store.getInvariants(true),
         });
         aiSummary = aiOut.summary;
         aiWalkthrough = aiOut.walkthrough;
@@ -191,7 +221,7 @@ export async function action({ request }: ActionFunctionArgs) {
         fixAllPrompt,
         reviewMeta
       );
-      store.saveEvaluation(r);
+      await store.saveEvaluation(r);
     }
 
     // If the PR had no TS/JS/Java/YAML files for Tree-sitter AST, still persist evaluation records
@@ -281,7 +311,7 @@ export async function action({ request }: ActionFunctionArgs) {
           ),
           evaluatedAt,
         };
-        store.saveEvaluation(fallbackEval);
+        await store.saveEvaluation(fallbackEval);
         results.push(fallbackEval);
       }
     }
@@ -341,10 +371,28 @@ export async function action({ request }: ActionFunctionArgs) {
       }
     }
 
+    // Mirror persisted evaluations to Supabase Postgres when authenticated + configured
+    const { supabase } = createSupabaseServerClient(request, env);
+    if (supabase && results.length > 0) {
+      const { user } = await getAuthUser(request, env);
+      if (user) {
+        const rows = results.map((r) => ({
+          id: r.id,
+          user_id: user.id,
+          pr_number: r.prNumber,
+          pr_title: r.prTitle,
+          verdict: r.verdict,
+          result_json: r,
+          evaluated_at: r.evaluatedAt,
+        }));
+        await supabase.from("evaluations").upsert(rows, { onConflict: "id" });
+      }
+    }
+
     return Response.json({
       evaluations: results,
-      allEvaluations: store.getRecentEvaluations(50),
-      snapshot: store.getSnapshot(),
+      allEvaluations: await store.getRecentEvaluations(50),
+      snapshot: await store.getSnapshot(),
       ignoredFiles,
       aiRan,
       aiError,
