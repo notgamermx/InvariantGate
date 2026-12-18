@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs } from "react-router";
 import type { PullRequestInput } from "@invariantgate/core/edge";
 import { evaluatePullRequestD1, getD1Store } from "~/lib/d1-store.server";
+import { resolveTenantScope, type SupabaseEnv } from "~/lib/supabase.server";
 
 export async function action({ request, context }: ActionFunctionArgs) {
   try {
@@ -11,7 +12,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
         { status: 400 }
       );
     }
-    const store = await getD1Store(context.cloudflare.env.DB);
+    const env = context.cloudflare.env as Env & SupabaseEnv;
+    const { scopeId } = await resolveTenantScope(request, env);
+    const store = await getD1Store(env.DB, scopeId);
     const evaluation = await evaluatePullRequestD1(store, body.pr);
     return Response.json({
       evaluation,

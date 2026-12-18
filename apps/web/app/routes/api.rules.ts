@@ -1,14 +1,20 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import type { ReviewerConfig } from "@invariantgate/core/edge";
 import { getD1Store } from "~/lib/d1-store.server";
+import { resolveTenantScope, type SupabaseEnv } from "~/lib/supabase.server";
 
-export async function loader({ context }: LoaderFunctionArgs) {
-  const store = await getD1Store(context.cloudflare.env.DB);
-  return Response.json({
-    config: await store.getReviewerConfig(),
-    sourcePath: "Cloudflare D1 (reviewer_config)",
-    invariants: await store.getInvariants(),
-  });
+export async function loader({ request, context }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as Env & SupabaseEnv;
+  const { scopeId, headers } = await resolveTenantScope(request, env);
+  const store = await getD1Store(env.DB, scopeId);
+  return Response.json(
+    {
+      config: await store.getReviewerConfig(),
+      sourcePath: "Cloudflare D1 (reviewer_config)",
+      invariants: await store.getInvariants(),
+    },
+    { headers }
+  );
 }
 
 export async function action({ request, context }: ActionFunctionArgs) {
@@ -27,7 +33,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
       };
     };
 
-    const store = await getD1Store(context.cloudflare.env.DB);
+    const env = context.cloudflare.env as Env & SupabaseEnv;
+    const { scopeId } = await resolveTenantScope(request, env);
+    const store = await getD1Store(env.DB, scopeId);
 
     if (body.type === "save_reviewer_config" && body.config) {
       await store.saveReviewerConfig(body.config);

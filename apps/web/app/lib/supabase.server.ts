@@ -20,6 +20,45 @@ export interface AuthUser {
 }
 
 export const GITHUB_TOKEN_COOKIE = "ig_gh_token";
+export const ANON_SCOPE_COOKIE = "ig_anon_id";
+
+/**
+ * Returns a strict tenant scope ID for the current request:
+ * - Authenticated GitHub user -> `user:<supabase-uuid>`
+ * - Guest visitor -> isolated per-browser HttpOnly cookie `anon:<random-uuid>`
+ */
+export async function resolveTenantScope(
+  request: Request,
+  env: SupabaseEnv
+): Promise<{
+  scopeId: string;
+  user: AuthUser | null;
+  headers: Headers;
+}> {
+  const { user, headers } = await getAuthUser(request, env);
+  if (user) {
+    return { scopeId: `user:${user.id}`, user, headers };
+  }
+
+  const parsed = parseCookieHeader(request.headers.get("Cookie") ?? "");
+  let anonId = parsed.find((c) => c.name === ANON_SCOPE_COOKIE)?.value?.trim();
+  if (!anonId) {
+    anonId = crypto.randomUUID();
+    const isHttps = request.url.startsWith("https://");
+    headers.append(
+      "Set-Cookie",
+      serializeCookieHeader(ANON_SCOPE_COOKIE, anonId, {
+        path: "/",
+        httpOnly: true,
+        sameSite: "lax",
+        secure: isHttps,
+        maxAge: 60 * 60 * 24 * 30,
+      })
+    );
+  }
+
+  return { scopeId: `anon:${anonId}`, user: null, headers };
+}
 
 export function isSupabaseConfigured(env: SupabaseEnv): boolean {
   return Boolean(env.SUPABASE_URL?.trim() && env.SUPABASE_ANON_KEY?.trim());

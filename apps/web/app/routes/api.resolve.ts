@@ -1,5 +1,6 @@
 import type { ActionFunctionArgs } from "react-router";
 import { getD1Store, resolveEpistemicQuestionD1 } from "~/lib/d1-store.server";
+import { resolveTenantScope, type SupabaseEnv } from "~/lib/supabase.server";
 
 export async function action({ request, context }: ActionFunctionArgs) {
   try {
@@ -11,7 +12,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
     if (!body.questionId || !body.optionId) {
       return Response.json({ error: "questionId and optionId are required" }, { status: 400 });
     }
-    const store = await getD1Store(context.cloudflare.env.DB);
+    const env = context.cloudflare.env as Env & SupabaseEnv;
+    const { scopeId } = await resolveTenantScope(request, env);
+    const store = await getD1Store(env.DB, scopeId);
     const resolution = await resolveEpistemicQuestionD1(
       store,
       body.questionId,

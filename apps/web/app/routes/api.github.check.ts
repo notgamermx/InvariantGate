@@ -14,8 +14,8 @@ import {
 import { evaluatePullRequestD1, getD1Store } from "~/lib/d1-store.server";
 import {
   createSupabaseServerClient,
-  getAuthUser,
   getGitHubTokenFromCookie,
+  resolveTenantScope,
   type SupabaseEnv,
 } from "~/lib/supabase.server";
 import { verifyTurnstileToken, type TurnstileEnv } from "~/lib/turnstile.server";
@@ -90,7 +90,8 @@ export async function action({ request, context }: ActionFunctionArgs) {
       );
     }
 
-    const store = await getD1Store(env.DB);
+    const { scopeId, user, headers: tenantHeaders } = await resolveTenantScope(request, env);
+    const store = await getD1Store(env.DB, scopeId);
     const config = await store.getReviewerConfig();
     const { pr, files, ignoredFiles } = await fetchGitHubPullRequest(
       repo,
@@ -373,37 +374,37 @@ export async function action({ request, context }: ActionFunctionArgs) {
 
     // Mirror persisted evaluations to Supabase Postgres when authenticated + configured
     const { supabase } = createSupabaseServerClient(request, env);
-    if (supabase && results.length > 0) {
-      const { user } = await getAuthUser(request, env);
-      if (user) {
-        const rows = results.map((r) => ({
-          id: r.id,
-          user_id: user.id,
-          pr_number: r.prNumber,
-          pr_title: r.prTitle,
-          verdict: r.verdict,
-          result_json: r,
-          evaluated_at: r.evaluatedAt,
-        }));
-        await supabase.from("evaluations").upsert(rows, { onConflict: "id" });
-      }
+    if (supabase && user && results.length > 0) {
+      const rows = results.map((r) => ({
+        id: r.id,
+        user_id: user.id,
+        pr_number: r.prNumber,
+        pr_title: r.prTitle,
+        verdict: r.verdict,
+        result_json: r,
+        evaluated_at: r.evaluatedAt,
+      }));
+      await supabase.from("evaluations").upsert(rows, { onConflict: "id" });
     }
 
-    return Response.json({
-      evaluations: results,
-      allEvaluations: await store.getRecentEvaluations(50),
-      snapshot: await store.getSnapshot(),
-      ignoredFiles,
-      aiRan,
-      aiError,
-      aiSummary,
-      aiWalkthrough,
-      aiHighlights,
-      aiIssues,
-      reviewUrl,
-      inlineCount,
-      postError,
-    });
+    return Response.json(
+      {
+        evaluations: results,
+        allEvaluations: await store.getRecentEvaluations(50),
+        snapshot: await store.getSnapshot(),
+        ignoredFiles,
+        aiRan,
+        aiError,
+        aiSummary,
+        aiWalkthrough,
+        aiHighlights,
+        aiIssues,
+        reviewUrl,
+        inlineCount,
+        postError,
+      },
+      { headers: tenantHeaders }
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : "GitHub PR check failed";
     return Response.json({ error: message }, { status: 500 });

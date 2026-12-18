@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Form, Link, useLoaderData } from "react-router";
+import { data, Form, Link, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import type {
   EvaluationResult,
@@ -30,9 +30,9 @@ import {
 } from "lucide-react";
 import { getD1Store } from "~/lib/d1-store.server";
 import {
-  getAuthUser,
   getGitHubTokenFromCookie,
   isSupabaseConfigured,
+  resolveTenantScope,
   type SupabaseEnv,
 } from "~/lib/supabase.server";
 import type { TurnstileEnv } from "~/lib/turnstile.server";
@@ -85,30 +85,33 @@ export const meta: MetaFunction = () => [
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env & SupabaseEnv & TurnstileEnv;
-  const store = await getD1Store(env.DB);
-  const [{ user }, initialSnapshot, initialEvaluations, initialReviewerConfig] = await Promise.all([
-    getAuthUser(request, env),
+  const { scopeId, user, headers } = await resolveTenantScope(request, env);
+  const store = await getD1Store(env.DB, scopeId);
+  const [initialSnapshot, initialEvaluations, initialReviewerConfig] = await Promise.all([
     store.getSnapshot(),
     store.getRecentEvaluations(50),
     store.getReviewerConfig(),
   ]);
 
-  return {
-    user,
-    hasOAuthGitHubToken: Boolean(getGitHubTokenFromCookie(request)),
-    supabaseConfigured: isSupabaseConfigured(env),
-    turnstileSiteKey: env.TURNSTILE_SITE_KEY ?? "",
-    turnstileEnabled: Boolean(env.TURNSTILE_SECRET && env.TURNSTILE_SITE_KEY),
-    initialSnapshot,
-    initialEvaluations,
-    initialReviewerConfig,
-    reviewerConfigExists: true,
-    workflowExists: true,
-    workflowYaml: DEFAULT_WORKFLOW_YAML,
-    dbPath: isSupabaseConfigured(env)
-      ? "Supabase Postgres + Cloudflare D1"
-      : "Cloudflare D1 (invariantgate-db)",
-  };
+  return data(
+    {
+      user,
+      hasOAuthGitHubToken: Boolean(getGitHubTokenFromCookie(request)),
+      supabaseConfigured: isSupabaseConfigured(env),
+      turnstileSiteKey: env.TURNSTILE_SITE_KEY ?? "",
+      turnstileEnabled: Boolean(env.TURNSTILE_SECRET && env.TURNSTILE_SITE_KEY),
+      initialSnapshot,
+      initialEvaluations,
+      initialReviewerConfig,
+      reviewerConfigExists: true,
+      workflowExists: true,
+      workflowYaml: DEFAULT_WORKFLOW_YAML,
+      dbPath: isSupabaseConfigured(env)
+        ? "Supabase Postgres + Cloudflare D1"
+        : "Cloudflare D1 (invariantgate-db)",
+    },
+    { headers }
+  );
 }
 
 type NavSection =

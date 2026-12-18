@@ -19,23 +19,26 @@ import {
 export class D1TruthGraphStore {
   private initialized = false;
 
-  constructor(private readonly db: D1Database) {}
+  constructor(
+    private readonly db: D1Database,
+    private readonly scopeId: string
+  ) {}
 
   public async ensureInitialized(): Promise<void> {
     if (this.initialized) return;
     await this.db.batch([
       this.db.prepare(`CREATE TABLE IF NOT EXISTS entities (
-        id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL,
+        id TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL, type TEXT NOT NULL,
         description TEXT NOT NULL, owner_handle TEXT, metadata_json TEXT, created_at TEXT NOT NULL
       )`),
       this.db.prepare(`CREATE TABLE IF NOT EXISTS facts (
-        id TEXT PRIMARY KEY, entity_id TEXT NOT NULL, predicate TEXT NOT NULL, value TEXT NOT NULL,
+        id TEXT PRIMARY KEY, user_id TEXT, entity_id TEXT NOT NULL, predicate TEXT NOT NULL, value TEXT NOT NULL,
         status TEXT NOT NULL, confidence REAL NOT NULL, source_type TEXT NOT NULL,
         source_ref TEXT NOT NULL, source_label TEXT NOT NULL, commit_hash TEXT,
         timestamp TEXT NOT NULL, superseded_by_fact_id TEXT, notes TEXT
       )`),
       this.db.prepare(`CREATE TABLE IF NOT EXISTS edges (
-        id TEXT PRIMARY KEY, from_id TEXT NOT NULL, to_id TEXT NOT NULL,
+        id TEXT PRIMARY KEY, user_id TEXT, from_id TEXT NOT NULL, to_id TEXT NOT NULL,
         relation TEXT NOT NULL, label TEXT, timestamp TEXT NOT NULL
       )`),
       this.db.prepare(`CREATE TABLE IF NOT EXISTS invariants (
@@ -46,23 +49,23 @@ export class D1TruthGraphStore {
         false_positive_count INTEGER NOT NULL DEFAULT 0
       )`),
       this.db.prepare(`CREATE TABLE IF NOT EXISTS epistemic_questions (
-        id TEXT PRIMARY KEY, pr_number INTEGER NOT NULL, invariant_code TEXT NOT NULL,
+        id TEXT PRIMARY KEY, user_id TEXT, pr_number INTEGER NOT NULL, invariant_code TEXT NOT NULL,
         unknown_fact_id TEXT NOT NULL, entity_id TEXT NOT NULL, predicate TEXT NOT NULL,
         owner_handle TEXT NOT NULL, owner_team TEXT NOT NULL, question TEXT NOT NULL,
         context_summary TEXT NOT NULL, options_json TEXT NOT NULL, status TEXT NOT NULL,
         resolved_option_id TEXT, resolved_by TEXT, resolved_at TEXT
       )`),
       this.db.prepare(`CREATE TABLE IF NOT EXISTS evaluations (
-        id TEXT PRIMARY KEY, pr_number INTEGER NOT NULL, pr_title TEXT NOT NULL,
+        id TEXT PRIMARY KEY, user_id TEXT, pr_number INTEGER NOT NULL, pr_title TEXT NOT NULL,
         verdict TEXT NOT NULL, result_json TEXT NOT NULL, evaluated_at TEXT NOT NULL
       )`),
       this.db.prepare(`CREATE TABLE IF NOT EXISTS decisions (
-        id TEXT PRIMARY KEY, pr_number INTEGER NOT NULL, decision_type TEXT NOT NULL,
+        id TEXT PRIMARY KEY, user_id TEXT, pr_number INTEGER NOT NULL, decision_type TEXT NOT NULL,
         actor TEXT NOT NULL, summary TEXT NOT NULL, fact_id TEXT,
         invariant_code TEXT, timestamp TEXT NOT NULL
       )`),
       this.db.prepare(`CREATE TABLE IF NOT EXISTS reviewer_config (
-        id TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at TEXT NOT NULL
+        id TEXT PRIMARY KEY, user_id TEXT, config_json TEXT NOT NULL, updated_at TEXT NOT NULL
       )`),
     ]);
     await this.ensureCoreInvariants();
@@ -123,22 +126,22 @@ export class D1TruthGraphStore {
     }
   }
 
+  /** Clears ONLY the current user's rows — never touches other users' data. */
   public async clearAll(): Promise<void> {
     await this.db.batch([
-      this.db.prepare("DELETE FROM decisions"),
-      this.db.prepare("DELETE FROM evaluations"),
-      this.db.prepare("DELETE FROM epistemic_questions"),
-      this.db.prepare("DELETE FROM invariants"),
-      this.db.prepare("DELETE FROM edges"),
-      this.db.prepare("DELETE FROM facts"),
-      this.db.prepare("DELETE FROM entities"),
+      this.db.prepare("DELETE FROM decisions WHERE user_id = ?").bind(this.scopeId),
+      this.db.prepare("DELETE FROM evaluations WHERE user_id = ?").bind(this.scopeId),
+      this.db.prepare("DELETE FROM epistemic_questions WHERE user_id = ?").bind(this.scopeId),
+      this.db.prepare("DELETE FROM edges WHERE user_id = ?").bind(this.scopeId),
+      this.db.prepare("DELETE FROM facts WHERE user_id = ?").bind(this.scopeId),
+      this.db.prepare("DELETE FROM entities WHERE user_id = ?").bind(this.scopeId),
     ]);
-    await this.ensureCoreInvariants();
   }
 
   public async getReviewerConfig(): Promise<ReviewerConfig> {
     const row = await this.db
-      .prepare("SELECT config_json FROM reviewer_config WHERE id = 'default'")
+      .prepare("SELECT config_json FROM reviewer_config WHERE id = ?")
+      .bind(`cfg:${this.scopeId}`)
       .first<{ config_json: string }>();
     if (!row) return { ...DEFAULT_REVIEWER_CONFIG };
     try {
@@ -151,25 +154,30 @@ export class D1TruthGraphStore {
   public async saveReviewerConfig(config: ReviewerConfig): Promise<void> {
     await this.db
       .prepare(`
-        INSERT INTO reviewer_config (id, config_json, updated_at)
-        VALUES ('default', ?, ?)
+        INSERT INTO reviewer_config (id, user_id, config_json, updated_at)
+        VALUES (?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at
       `)
-      .bind(JSON.stringify(config), new Date().toISOString())
+      .bind(`cfg:${this.scopeId}`, this.scopeId, JSON.stringify(config), new Date().toISOString())
       .run();
+  }
+
+  private scopedKey(rawId: string): string {
+    return `${this.scopeId}::${rawId}`;
   }
 
   public async upsertEntity(entity: Entity): Promise<void> {
     await this.db
       .prepare(`
-        INSERT INTO entities (id, name, type, description, owner_handle, metadata_json, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO entities (id, user_id, name, type, description, owner_handle, metadata_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           name = excluded.name, type = excluded.type, description = excluded.description,
           owner_handle = excluded.owner_handle, metadata_json = excluded.metadata_json
       `)
       .bind(
-        entity.id,
+        this.scopedKey(entity.id),
+        this.scopeId,
         entity.name,
         entity.type,
         entity.description,
@@ -180,12 +188,18 @@ export class D1TruthGraphStore {
       .run();
   }
 
+  private unscopeKey(key: string): string {
+    const prefix = `${this.scopeId}::`;
+    return key.startsWith(prefix) ? key.slice(prefix.length) : key;
+  }
+
   public async getEntities(): Promise<Entity[]> {
     const { results } = await this.db
-      .prepare("SELECT * FROM entities ORDER BY type, name")
+      .prepare("SELECT * FROM entities WHERE user_id = ? ORDER BY type, name")
+      .bind(this.scopeId)
       .all<Record<string, unknown>>();
     return results.map((r) => ({
-      id: String(r.id),
+      id: this.unscopeKey(String(r.id)),
       name: String(r.name),
       type: r.type as Entity["type"],
       description: String(r.description),
@@ -197,12 +211,12 @@ export class D1TruthGraphStore {
 
   public async getEntity(id: string): Promise<Entity | undefined> {
     const r = await this.db
-      .prepare("SELECT * FROM entities WHERE id = ?")
-      .bind(id)
+      .prepare("SELECT * FROM entities WHERE id = ? AND user_id = ?")
+      .bind(this.scopedKey(id), this.scopeId)
       .first<Record<string, unknown>>();
     if (!r) return undefined;
     return {
-      id: String(r.id),
+      id: this.unscopeKey(String(r.id)),
       name: String(r.name),
       type: r.type as Entity["type"],
       description: String(r.description),
@@ -216,16 +230,17 @@ export class D1TruthGraphStore {
     await this.db
       .prepare(`
         INSERT INTO facts (
-          id, entity_id, predicate, value, status, confidence,
+          id, user_id, entity_id, predicate, value, status, confidence,
           source_type, source_ref, source_label, commit_hash,
           timestamp, superseded_by_fact_id, notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           value = excluded.value, status = excluded.status, confidence = excluded.confidence,
           superseded_by_fact_id = excluded.superseded_by_fact_id, notes = excluded.notes
       `)
       .bind(
-        fact.id,
+        this.scopedKey(fact.id),
+        this.scopeId,
         fact.entityId,
         fact.predicate,
         fact.value,
@@ -245,8 +260,8 @@ export class D1TruthGraphStore {
   public async supersedeFact(oldFactId: string, newFact: Fact): Promise<void> {
     await this.upsertFact(newFact);
     await this.db
-      .prepare("UPDATE facts SET status = 'SUPERSEDED', superseded_by_fact_id = ? WHERE id = ?")
-      .bind(newFact.id, oldFactId)
+      .prepare("UPDATE facts SET status = 'SUPERSEDED', superseded_by_fact_id = ? WHERE id = ? AND user_id = ?")
+      .bind(newFact.id, this.scopedKey(oldFactId), this.scopeId)
       .run();
     await this.upsertEdge({
       id: `edge-supersedes-${newFact.id}-${oldFactId}`,
@@ -263,8 +278,8 @@ export class D1TruthGraphStore {
     predicate?: string;
     status?: Fact["status"];
   }): Promise<Fact[]> {
-    const clauses: string[] = [];
-    const params: unknown[] = [];
+    const clauses: string[] = ["user_id = ?"];
+    const params: unknown[] = [this.scopeId];
     if (filter?.entityId) {
       clauses.push("entity_id = ?");
       params.push(filter.entityId);
@@ -277,13 +292,12 @@ export class D1TruthGraphStore {
       clauses.push("status = ?");
       params.push(filter.status);
     }
-    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const stmt = this.db.prepare(`SELECT * FROM facts ${where} ORDER BY timestamp DESC`);
-    const { results } = await (params.length > 0 ? stmt.bind(...params) : stmt).all<
-      Record<string, unknown>
-    >();
+    const stmt = this.db.prepare(
+      `SELECT * FROM facts WHERE ${clauses.join(" AND ")} ORDER BY timestamp DESC`
+    );
+    const { results } = await stmt.bind(...params).all<Record<string, unknown>>();
     return results.map((r) => ({
-      id: String(r.id),
+      id: this.unscopeKey(String(r.id)),
       entityId: String(r.entity_id),
       predicate: String(r.predicate),
       value: String(r.value),
@@ -310,20 +324,29 @@ export class D1TruthGraphStore {
   public async upsertEdge(edge: GraphEdge): Promise<void> {
     await this.db
       .prepare(`
-        INSERT INTO edges (id, from_id, to_id, relation, label, timestamp)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO edges (id, user_id, from_id, to_id, relation, label, timestamp)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET label = excluded.label, timestamp = excluded.timestamp
       `)
-      .bind(edge.id, edge.fromId, edge.toId, edge.relation, edge.label ?? null, edge.timestamp)
+      .bind(
+        this.scopedKey(edge.id),
+        this.scopeId,
+        edge.fromId,
+        edge.toId,
+        edge.relation,
+        edge.label ?? null,
+        edge.timestamp
+      )
       .run();
   }
 
   public async getEdges(): Promise<GraphEdge[]> {
     const { results } = await this.db
-      .prepare("SELECT * FROM edges ORDER BY timestamp DESC")
+      .prepare("SELECT * FROM edges WHERE user_id = ? ORDER BY timestamp DESC")
+      .bind(this.scopeId)
       .all<Record<string, unknown>>();
     return results.map((r) => ({
-      id: String(r.id),
+      id: this.unscopeKey(String(r.id)),
       fromId: String(r.from_id),
       toId: String(r.to_id),
       relation: r.relation as GraphEdge["relation"],
@@ -389,16 +412,17 @@ export class D1TruthGraphStore {
     await this.db
       .prepare(`
         INSERT INTO epistemic_questions (
-          id, pr_number, invariant_code, unknown_fact_id, entity_id, predicate,
+          id, user_id, pr_number, invariant_code, unknown_fact_id, entity_id, predicate,
           owner_handle, owner_team, question, context_summary, options_json,
           status, resolved_option_id, resolved_by, resolved_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           status = excluded.status, resolved_option_id = excluded.resolved_option_id,
           resolved_by = excluded.resolved_by, resolved_at = excluded.resolved_at
       `)
       .bind(
-        q.id,
+        this.scopedKey(q.id),
+        this.scopeId,
         q.prNumber,
         q.invariantCode,
         q.unknownFactId,
@@ -420,12 +444,14 @@ export class D1TruthGraphStore {
   public async getEpistemicQuestions(status?: "OPEN" | "RESOLVED"): Promise<EpistemicQuestion[]> {
     const stmt = status
       ? this.db
-          .prepare("SELECT * FROM epistemic_questions WHERE status = ? ORDER BY pr_number")
-          .bind(status)
-      : this.db.prepare("SELECT * FROM epistemic_questions ORDER BY pr_number");
+          .prepare("SELECT * FROM epistemic_questions WHERE user_id = ? AND status = ? ORDER BY pr_number")
+          .bind(this.scopeId, status)
+      : this.db
+          .prepare("SELECT * FROM epistemic_questions WHERE user_id = ? ORDER BY pr_number")
+          .bind(this.scopeId);
     const { results } = await stmt.all<Record<string, unknown>>();
     return results.map((r) => ({
-      id: String(r.id),
+      id: this.unscopeKey(String(r.id)),
       prNumber: Number(r.pr_number),
       invariantCode: String(r.invariant_code),
       unknownFactId: String(r.unknown_fact_id),
@@ -451,13 +477,14 @@ export class D1TruthGraphStore {
   public async saveEvaluation(result: EvaluationResult): Promise<void> {
     await this.db
       .prepare(`
-        INSERT INTO evaluations (id, pr_number, pr_title, verdict, result_json, evaluated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO evaluations (id, user_id, pr_number, pr_title, verdict, result_json, evaluated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           verdict = excluded.verdict, result_json = excluded.result_json, evaluated_at = excluded.evaluated_at
       `)
       .bind(
-        result.id,
+        this.scopedKey(result.id),
+        this.scopeId,
         result.prNumber,
         result.prTitle,
         result.verdict,
@@ -469,8 +496,8 @@ export class D1TruthGraphStore {
 
   public async getRecentEvaluations(limit = 50): Promise<EvaluationResult[]> {
     const { results } = await this.db
-      .prepare("SELECT result_json FROM evaluations ORDER BY evaluated_at DESC LIMIT ?")
-      .bind(limit)
+      .prepare("SELECT result_json FROM evaluations WHERE user_id = ? ORDER BY evaluated_at DESC LIMIT ?")
+      .bind(this.scopeId, limit)
       .all<{ result_json: string }>();
     return results.map((r) => JSON.parse(r.result_json) as EvaluationResult);
   }
@@ -478,11 +505,12 @@ export class D1TruthGraphStore {
   public async addDecision(entry: DecisionLogEntry): Promise<void> {
     await this.db
       .prepare(`
-        INSERT INTO decisions (id, pr_number, decision_type, actor, summary, fact_id, invariant_code, timestamp)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO decisions (id, user_id, pr_number, decision_type, actor, summary, fact_id, invariant_code, timestamp)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .bind(
-        entry.id,
+        this.scopedKey(entry.id),
+        this.scopeId,
         entry.prNumber,
         entry.decisionType,
         entry.actor,
@@ -496,10 +524,11 @@ export class D1TruthGraphStore {
 
   public async getDecisions(): Promise<DecisionLogEntry[]> {
     const { results } = await this.db
-      .prepare("SELECT * FROM decisions ORDER BY timestamp DESC")
+      .prepare("SELECT * FROM decisions WHERE user_id = ? ORDER BY timestamp DESC")
+      .bind(this.scopeId)
       .all<Record<string, unknown>>();
     return results.map((r) => ({
-      id: String(r.id),
+      id: this.unscopeKey(String(r.id)),
       prNumber: Number(r.pr_number),
       decisionType: r.decision_type as DecisionLogEntry["decisionType"],
       actor: String(r.actor),
@@ -523,8 +552,8 @@ export class D1TruthGraphStore {
   }
 }
 
-export async function getD1Store(db: D1Database): Promise<D1TruthGraphStore> {
-  const store = new D1TruthGraphStore(db);
+export async function getD1Store(db: D1Database, scopeId: string): Promise<D1TruthGraphStore> {
+  const store = new D1TruthGraphStore(db, scopeId);
   await store.ensureInitialized();
   return store;
 }
@@ -573,7 +602,6 @@ export async function evaluatePullRequestD1(
     }
   }
 
-  // Evaluate CACHE_WRITE
   for (const sig of signals.filter((s) => s.kind === "CACHE_WRITE")) {
     const ttl = Number(sig.metadata.ttlSeconds ?? 0);
     const targetEntity = pr.endpointId ?? pr.serviceId;
@@ -668,7 +696,6 @@ export async function evaluatePullRequestD1(
     }
   }
 
-  // Evaluate LOCAL_LOCK
   for (const sig of signals.filter((s) => s.kind === "LOCAL_LOCK")) {
     const replicaTruth = await store.resolveTruth(pr.serviceId, "service_replicas");
     supersededFactsRejected.push(...replicaTruth.superseded);
@@ -695,7 +722,6 @@ export async function evaluatePullRequestD1(
     }
   }
 
-  // Evaluate AUTO_RETRY
   for (const sig of signals.filter((s) => s.kind === "AUTO_RETRY")) {
     const targetEntity = pr.endpointId ?? `ep:POST:${String(sig.metadata.targetUrl ?? "unknown")}`;
     const idemp = await store.resolveTruth(targetEntity, "endpoint_idempotent");

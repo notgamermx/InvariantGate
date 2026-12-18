@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs } from "react-router";
 import type { EntityType, FactStatus } from "@invariantgate/core/edge";
 import { getD1Store } from "~/lib/d1-store.server";
+import { resolveTenantScope, type SupabaseEnv } from "~/lib/supabase.server";
 
 export async function action({ request, context }: ActionFunctionArgs) {
   try {
@@ -26,7 +27,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
       );
     }
 
-    const store = await getD1Store(context.cloudflare.env.DB);
+    const env = context.cloudflare.env as Env & SupabaseEnv;
+    const { scopeId } = await resolveTenantScope(request, env);
+    const store = await getD1Store(env.DB, scopeId);
     const now = new Date().toISOString();
     const type: EntityType = body.entityType ?? "service";
     const prefix = type === "endpoint" ? "ep:" : type === "cache" ? "cache:" : "svc:";
