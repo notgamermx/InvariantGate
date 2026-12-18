@@ -370,7 +370,7 @@ export default function AppLayout() {
               <img
                 src="/logo.jpg"
                 alt="InvariantGate"
-                className="h-6 w-6 rounded-md object-cover border border-[#2B2B32] shrink-0 bg-white"
+                className="h-6 w-6 rounded-md object-cover border border-[#2B2B32] shrink-0 bg-[#0B0B0D]"
               />
               {!sidebarCollapsed && (
                 <div className="flex items-center gap-1.5 min-w-0">

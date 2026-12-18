@@ -100,7 +100,7 @@ export default function LoginRoute() {
           <img
             src="/logo.jpg"
             alt="InvariantGate"
-            className="h-14 w-14 rounded-xl object-cover border border-[#2F2F38] bg-white shadow-md"
+            className="h-14 w-14 rounded-xl object-cover border border-[#2F2F38] bg-[#0B0B0D] shadow-md"
           />
           <h1 className="text-base font-semibold text-white">Sign in to InvariantGate</h1>
           <p className="text-xs text-[#9A9AA3] leading-relaxed max-w-sm">
