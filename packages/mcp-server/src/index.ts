@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -65,7 +66,17 @@ server.tool(
     repoRoot: z.string().describe("Absolute path to the repository root"),
   },
   async ({ repoRoot }) => {
-    const summary = await ingestRepository(store, repoRoot);
+    const resolved = path.resolve(repoRoot);
+    if (process.env.INVARIANTGATE_ALLOW_ANY_ROOT !== "1") {
+      const allowedRoot = path.resolve(process.env.INVARIANTGATE_ALLOWED_ROOT ?? process.cwd());
+      const rel = path.relative(allowedRoot, resolved);
+      if (rel.startsWith("..") || path.isAbsolute(rel)) {
+        throw new Error(
+          `Access denied: repoRoot must reside within ${allowedRoot} (set INVARIANTGATE_ALLOWED_ROOT to configure).`
+        );
+      }
+    }
+    const summary = await ingestRepository(store, resolved);
     return {
       content: [{ type: "text", text: JSON.stringify(summary, null, 2) }],
     };

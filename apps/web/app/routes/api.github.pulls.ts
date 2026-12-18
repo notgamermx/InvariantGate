@@ -1,14 +1,15 @@
 import type { LoaderFunctionArgs } from "react-router";
-import { getGitHubTokenFromCookie } from "~/lib/supabase.server";
+import { getGitHubTokenFromCookie, type SupabaseEnv } from "~/lib/supabase.server";
 
-export async function loader({ request }: LoaderFunctionArgs) {
+export async function loader({ request, context }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as Env & SupabaseEnv;
   const url = new URL(request.url);
   const repo = url.searchParams.get("repo")?.trim();
   if (!repo || !/^[^/\s]+\/[^/\s]+$/.test(repo)) {
     return Response.json({ error: "Valid repo (owner/repo) is required." }, { status: 400 });
   }
 
-  const token = getGitHubTokenFromCookie(request);
+  const token = await getGitHubTokenFromCookie(request, env);
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
     "User-Agent": "InvariantGate/0.1.0",
@@ -21,13 +22,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
   try {
     const res = await fetch(
       `https://api.github.com/repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=30`,
-      { headers }
+      { headers, signal: AbortSignal.timeout(15_000) }
     );
 
     if (!res.ok) {
-      const errText = await res.text();
+      await res.text().catch(() => "");
       return Response.json(
-        { error: `GitHub API error (${res.status}): ${errText.slice(0, 180)}` },
+        { error: `GitHub API error (HTTP ${res.status})` },
         { status: res.status }
       );
     }
@@ -54,8 +55,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       },
       { headers: { "Cache-Control": "private, max-age=30" } }
     );
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to load pull requests";
-    return Response.json({ error: message }, { status: 500 });
+  } catch {
+    return Response.json({ error: "Failed to load pull requests." }, { status: 500 });
   }
 }

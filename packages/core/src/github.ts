@@ -48,6 +48,19 @@ export function inferServiceIdFromPath(filename: string, repoFullName?: string):
   return "svc:repository";
 }
 
+const GITHUB_FETCH_TIMEOUT_MS = 20_000;
+
+/**
+ * Strips potentially dangerous raw HTML tags and neutralizes unsolicited @mentions
+ * from AI-generated text before posting to GitHub PR reviews/comments.
+ */
+export function sanitizeGitHubMarkdown(text: string): string {
+  return text
+    .replace(/<\s*\/?\s*(?:script|iframe|object|embed|style|link|meta|form)[^>]*>/gi, "")
+    .replace(/on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/(^|[\s(])@([a-zA-Z0-9_-]+)/g, "$1`@$2`");
+}
+
 function ghHeaders(token?: string): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
@@ -72,9 +85,13 @@ export async function fetchGitHubPullRequest(
 }> {
   const headers = ghHeaders(token);
   const [prRes, filesRes] = await Promise.all([
-    fetch(`https://api.github.com/repos/${repoFullName}/pulls/${prNumber}`, { headers }),
+    fetch(`https://api.github.com/repos/${repoFullName}/pulls/${prNumber}`, {
+      headers,
+      signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
+    }),
     fetch(`https://api.github.com/repos/${repoFullName}/pulls/${prNumber}/files?per_page=100`, {
       headers,
+      signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
     }),
   ]);
   if (!prRes.ok) {
@@ -121,6 +138,7 @@ export async function fetchGitHubPullRequest(
                 ...headers,
                 Accept: "application/vnd.github.raw+json",
               },
+              signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
             }
           );
           if (contentRes.ok) {
@@ -153,7 +171,7 @@ export async function postOrUpdateGitHubComment(
 
   const listRes = await fetch(
     `https://api.github.com/repos/${repoFullName}/issues/${prNumber}/comments?per_page=50`,
-    { headers }
+    { headers, signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS) }
   );
   if (listRes.ok) {
     const comments = (await listRes.json()) as Array<{
@@ -168,6 +186,7 @@ export async function postOrUpdateGitHubComment(
         {
           method: "PATCH",
           headers: { ...headers, "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
           body: JSON.stringify({ body: finalBody }),
         }
       );
@@ -184,6 +203,7 @@ export async function postOrUpdateGitHubComment(
     {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
       body: JSON.stringify({ body: finalBody }),
     }
   );
@@ -226,6 +246,7 @@ export async function postGitHubPullRequestReview(params: {
     {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
       body: JSON.stringify(payload),
     }
   );
@@ -267,7 +288,8 @@ export async function postGitHubReplyComment(
     {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify({ body }),
+      signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
+      body: JSON.stringify({ body: sanitizeGitHubMarkdown(body) }),
     }
   );
   if (!res.ok) {
@@ -296,22 +318,25 @@ export function formatInlineCommentBody(issue: AiReviewIssue): string {
       ? "Minor"
       : "Info";
   const tag = [levelLabel, issue.category, issue.ruleId].filter(Boolean).join(" · ");
+  const safeTitle = sanitizeGitHubMarkdown(issue.title);
+  const safeComment = sanitizeGitHubMarkdown(issue.comment);
+  const safeSuggestion = issue.suggestion ? sanitizeGitHubMarkdown(issue.suggestion) : undefined;
   const fixPrompt = [
     `Fix this issue in \`${issue.path}\` around line ${issue.line}:`,
-    `Problem: ${issue.title} — ${issue.comment}`,
-    ...(issue.suggestion ? [`Suggested approach: ${issue.suggestion}`] : []),
+    `Problem: ${safeTitle} — ${safeComment}`,
+    ...(safeSuggestion ? [`Suggested approach: ${safeSuggestion}`] : []),
     "Keep changes minimal and preserve existing tests.",
   ].join("\n");
 
   const parts = [
     `${badge} **${tag}**`,
     "",
-    `**${issue.title}**`,
+    `**${safeTitle}**`,
     "",
-    issue.comment,
+    safeComment,
   ];
-  if (issue.suggestion) {
-    parts.push("", "**Suggested fix:**", issue.suggestion);
+  if (safeSuggestion) {
+    parts.push("", "**Suggested fix:**", safeSuggestion);
   }
   parts.push(
     "",
@@ -500,7 +525,9 @@ export function combineEvaluationMarkdown(
       lines.push(`- **[\`${v.invariantCode}\`] \`${v.filePath}:${v.line}\` — ${v.invariantName}**: ${v.proofSummary}`);
     }
     for (const iss of majorIssues) {
-      lines.push(`- **[\`${iss.severity}\`] \`${iss.path}:${iss.line}\` — ${iss.title}**: ${iss.comment}`);
+      lines.push(
+        `- **[\`${iss.severity}\`] \`${iss.path}:${iss.line}\` — ${sanitizeGitHubMarkdown(iss.title)}**: ${sanitizeGitHubMarkdown(iss.comment)}`
+      );
     }
   }
   lines.push("", `</details>`, "");
@@ -514,7 +541,9 @@ export function combineEvaluationMarkdown(
     lines.push("_No minor issues found._");
   } else {
     for (const iss of minorIssues) {
-      lines.push(`- **[\`${iss.severity}\`] \`${iss.path}:${iss.line}\` — ${iss.title}**: ${iss.comment}`);
+      lines.push(
+        `- **[\`${iss.severity}\`] \`${iss.path}:${iss.line}\` — ${sanitizeGitHubMarkdown(iss.title)}**: ${sanitizeGitHubMarkdown(iss.comment)}`
+      );
     }
   }
   lines.push("", `</details>`, "");
@@ -563,13 +592,13 @@ export function combineEvaluationMarkdown(
   }
 
   if (aiSummary) {
-    lines.push("### Walkthrough", aiSummary, "");
+    lines.push("### Walkthrough", sanitizeGitHubMarkdown(aiSummary), "");
   }
 
   if (aiWalkthrough && aiWalkthrough.length > 0) {
     lines.push("### Changes", "| File | Summary |", "| :--- | :--- |");
     for (const w of aiWalkthrough) {
-      lines.push(`| \`${w.file}\` | ${w.summary.replace(/\|/g, "\\|")} |`);
+      lines.push(`| \`${w.file}\` | ${sanitizeGitHubMarkdown(w.summary).replace(/\|/g, "\\|")} |`);
     }
     lines.push("");
   }
@@ -577,7 +606,7 @@ export function combineEvaluationMarkdown(
   if (aiHighlights && aiHighlights.length > 0) {
     lines.push("### Key Highlights");
     for (const h of aiHighlights) {
-      lines.push(`- ${h}`);
+      lines.push(`- ${sanitizeGitHubMarkdown(h)}`);
     }
     lines.push("");
   }

@@ -92,18 +92,35 @@ const IGNORED_DIRS = new Set([
   ".turbo",
 ]);
 
-function walkFiles(dir: string, out: string[] = []): string[] {
-  if (!fs.existsSync(dir)) return out;
+const MAX_WALK_DEPTH = 12;
+const MAX_WALK_FILES = 5000;
+const MAX_SCAN_FILE_BYTES = 1_048_576; // 1 MB
+
+function walkFiles(dir: string, out: string[] = [], depth = 0): string[] {
+  if (depth > MAX_WALK_DEPTH || out.length >= MAX_WALK_FILES || !fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (IGNORED_DIRS.has(entry.name)) continue;
+    if (out.length >= MAX_WALK_FILES) break;
+    if (entry.isSymbolicLink() || IGNORED_DIRS.has(entry.name)) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      walkFiles(full, out);
-    } else {
+      walkFiles(full, out, depth + 1);
+    } else if (entry.isFile()) {
       out.push(full);
     }
   }
   return out;
+}
+
+function readBoundedFile(filePath: string): string | null {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_SCAN_FILE_BYTES) {
+      return null;
+    }
+    return fs.readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
 }
 
 export function parseCodeownersFile(content: string): Array<{ pattern: string; owners: string[] }> {
@@ -160,8 +177,8 @@ export async function ingestRepository(
   ];
   let defaultOwner = "@codeowners";
   for (const coPath of codeownersCandidates) {
-    if (fs.existsSync(coPath)) {
-      const text = fs.readFileSync(coPath, "utf8");
+    const text = readBoundedFile(coPath);
+    if (text !== null) {
       const rules = parseCodeownersFile(text);
       codeownersFound += rules.length;
       if (rules.length > 0) {
@@ -187,7 +204,8 @@ export async function ingestRepository(
     const lower = rel.toLowerCase();
 
     if (lower.endsWith(".yaml") || lower.endsWith(".yml")) {
-      const content = fs.readFileSync(fullPath, "utf8");
+      const content = readBoundedFile(fullPath);
+      if (content === null) continue;
       const signals = await parseCodeSignals(content, "yaml", rel);
       const nameMatch = content.match(/^\s*name:\s*([a-zA-Z0-9._-]+)/m);
       const serviceName = nameMatch ? nameMatch[1] : path.basename(rel, path.extname(rel));
@@ -234,7 +252,8 @@ export async function ingestRepository(
 
     // 3. Scan ADRs / Markdown docs for grounded architectural classifications
     if (lower.endsWith(".md") && (lower.includes("adr") || lower.endsWith("readme.md"))) {
-      const content = fs.readFileSync(fullPath, "utf8");
+      const content = readBoundedFile(fullPath);
+      if (content === null) continue;
       const endpointMatches = content.matchAll(
         /(GET|POST|PUT|DELETE|PATCH)\s+(\/[a-zA-Z0-9/_:-]+)/g
       );

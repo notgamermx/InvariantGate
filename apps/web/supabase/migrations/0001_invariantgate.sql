@@ -114,7 +114,7 @@ ALTER TABLE public.evaluations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.decisions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.reviewer_config ENABLE ROW LEVEL SECURITY;
 
--- Policies: authenticated users can read/write their own rows (or shared rows with user_id IS NULL)
+-- Policies: strict per-user RLS (authenticated users can only read/write their own rows)
 DO $$
 DECLARE
   tbl TEXT;
@@ -126,7 +126,7 @@ BEGIN
   LOOP
     EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', tbl || '_auth_policy', tbl);
     EXECUTE format(
-      'CREATE POLICY %I ON public.%I FOR ALL TO authenticated USING (user_id IS NULL OR user_id = (SELECT auth.uid())) WITH CHECK (user_id IS NULL OR user_id = (SELECT auth.uid()))',
+      'CREATE POLICY %I ON public.%I FOR ALL TO authenticated USING (user_id = (SELECT auth.uid())) WITH CHECK (user_id = (SELECT auth.uid()))',
       tbl || '_auth_policy',
       tbl
     );

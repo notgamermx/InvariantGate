@@ -8,6 +8,7 @@ import {
   inferServiceIdFromPath,
   postGitHubPullRequestReview,
   runAiDiffReview,
+  validateAiBaseUrl,
   type AiReviewIssue,
   type EvaluationResult,
 } from "@invariantgate/core/edge";
@@ -80,14 +81,28 @@ export async function action({ request, context }: ActionFunctionArgs) {
     }
 
     const { repo, prNumber } = normalizeGitHubTarget(body.repo, body.prNumber);
-    const oauthToken = getGitHubTokenFromCookie(request);
-    const token = body.token?.trim() || oauthToken || env.GITHUB_TOKEN;
+    const oauthToken = await getGitHubTokenFromCookie(request, env);
+    const token = body.token?.trim() || oauthToken;
 
     if (!repo || !/^[^/\s]+\/[^/\s]+$/.test(repo) || !Number.isInteger(prNumber) || prNumber <= 0) {
       return Response.json(
         { error: "Provide a valid GitHub repository (owner/repo or GitHub URL) and PR number." },
         { status: 400 }
       );
+    }
+
+    const hasCustomBaseUrl = Boolean(body.aiBaseUrl?.trim());
+    const aiBaseUrl = hasCustomBaseUrl ? body.aiBaseUrl!.trim() : (env.AI_BASE_URL || "");
+    const aiApiKey = hasCustomBaseUrl
+      ? (body.aiApiKey?.trim() || "")
+      : (body.aiApiKey?.trim() || env.AI_API_KEY || "");
+    const aiModel = body.aiModel?.trim() || env.AI_MODEL || "";
+
+    if (aiBaseUrl) {
+      const urlCheck = validateAiBaseUrl(aiBaseUrl, false);
+      if (!urlCheck.ok) {
+        return Response.json({ error: urlCheck.error }, { status: 400 });
+      }
     }
 
     const { scopeId, user, headers: tenantHeaders } = await resolveTenantScope(request, env);
@@ -133,11 +148,6 @@ export async function action({ request, context }: ActionFunctionArgs) {
       }
     }
 
-    const aiBaseUrl = body.aiBaseUrl?.trim() || env.AI_BASE_URL || "";
-    const aiApiKey = body.aiApiKey?.trim() || env.AI_API_KEY || "";
-    const aiModel = body.aiModel?.trim() || env.AI_MODEL || "";
-    const isLocalProvider = /localhost|127\.0\.0\.1/i.test(aiBaseUrl);
-
     let aiSummary: string | undefined;
     let aiWalkthrough: Array<{ file: string; summary: string }> = [];
     let aiHighlights: string[] = [];
@@ -145,7 +155,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     let chunksProcessed = 0;
     let aiRan = false;
     let aiError: string | undefined;
-    if (aiBaseUrl && aiModel && (aiApiKey || isLocalProvider) && diffFilesForAi.length > 0) {
+    if (aiBaseUrl && aiModel && aiApiKey && diffFilesForAi.length > 0) {
       aiRan = true;
       try {
         const aiOut = await runAiDiffReview({
@@ -376,7 +386,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     const { supabase } = createSupabaseServerClient(request, env);
     if (supabase && user && results.length > 0) {
       const rows = results.map((r) => ({
-        id: r.id,
+        id: `${user.id}::${r.id}`,
         user_id: user.id,
         pr_number: r.prNumber,
         pr_title: r.prTitle,
@@ -406,7 +416,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
       { headers: tenantHeaders }
     );
   } catch (err) {
-    const message = err instanceof Error ? err.message : "GitHub PR check failed";
-    return Response.json({ error: message }, { status: 500 });
+    const raw = err instanceof Error ? err.message : "";
+    const safeMessage = raw.startsWith("GitHub PR fetch failed")
+      ? raw.slice(0, 120)
+      : "GitHub PR check failed.";
+    return Response.json({ error: safeMessage }, { status: 500 });
   }
 }

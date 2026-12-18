@@ -4,6 +4,9 @@ import { getD1Store } from "~/lib/d1-store.server";
 import { resolveTenantScope, type SupabaseEnv } from "~/lib/supabase.server";
 
 export async function action({ request, context }: ActionFunctionArgs) {
+  const env = context.cloudflare.env as Env & SupabaseEnv;
+  const { scopeId, headers } = await resolveTenantScope(request, env);
+
   try {
     const body = (await request.json()) as {
       entityName?: string;
@@ -20,15 +23,21 @@ export async function action({ request, context }: ActionFunctionArgs) {
     const predicate = body.predicate?.trim();
     const value = body.value?.trim();
 
-    if (!name || !predicate || !value) {
+    if (
+      !name ||
+      !predicate ||
+      !value ||
+      name.length > 2000 ||
+      predicate.length > 2000 ||
+      value.length > 2000 ||
+      (body.notes?.length ?? 0) > 2000
+    ) {
       return Response.json(
-        { error: "Entity name, predicate, and value are required." },
-        { status: 400 }
+        { error: "Valid entity name, predicate, and value (<= 2000 chars) are required." },
+        { status: 400, headers }
       );
     }
 
-    const env = context.cloudflare.env as Env & SupabaseEnv;
-    const { scopeId } = await resolveTenantScope(request, env);
     const store = await getD1Store(env.DB, scopeId);
     const now = new Date().toISOString();
     const type: EntityType = body.entityType ?? "service";
@@ -40,7 +49,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
       name,
       type,
       description: body.notes?.trim() || "Recorded via System Truth Graph UI",
-      ownerHandle: body.ownerHandle?.trim() || "@codeowners",
+      ownerHandle: body.ownerHandle?.trim().slice(0, 120) || "@codeowners",
       createdAt: now,
     });
 
@@ -53,8 +62,8 @@ export async function action({ request, context }: ActionFunctionArgs) {
       status: body.status ?? ("ACTIVE" as const),
       confidence: body.status === "UNKNOWN" ? 0 : 1.0,
       sourceType: "OWNER_DECISION" as const,
-      sourceRef: body.sourceRef?.trim() || "ui://truth-graph",
-      sourceLabel: body.sourceRef?.trim() || "Recorded in Truth Graph",
+      sourceRef: body.sourceRef?.trim().slice(0, 500) || "ui://truth-graph",
+      sourceLabel: body.sourceRef?.trim().slice(0, 500) || "Recorded in Truth Graph",
       timestamp: now,
       notes: body.notes?.trim() || undefined,
     };
@@ -65,13 +74,15 @@ export async function action({ request, context }: ActionFunctionArgs) {
       await store.upsertFact(newFact);
     }
 
-    return Response.json({
-      ok: true,
-      entityId,
-      snapshot: await store.getSnapshot(),
-    });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to save fact";
-    return Response.json({ error: message }, { status: 500 });
+    return Response.json(
+      {
+        ok: true,
+        entityId,
+        snapshot: await store.getSnapshot(),
+      },
+      { headers }
+    );
+  } catch {
+    return Response.json({ error: "Failed to save fact." }, { status: 500, headers });
   }
 }

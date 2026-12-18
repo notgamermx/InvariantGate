@@ -6,15 +6,15 @@ on:
   issue_comment:
     types: [created]
 
-permissions:
-  contents: read
-  pull-requests: write
-  issues: write
+permissions: {}
 
 jobs:
   review-pr:
     name: Review PR Diff & System Invariants
     if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout PR head
@@ -38,22 +38,31 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          IS_SAME_REPO_PR: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
           AI_BASE_URL: ${{ vars.AI_BASE_URL || 'https://api.openai.com/v1' }}
           AI_MODEL: ${{ vars.AI_MODEL || 'gpt-4o-mini' }}
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
         run: |
+          POST_FLAG=""
+          if [ "$IS_SAME_REPO_PR" = "true" ]; then
+            POST_FLAG="--post-review"
+          fi
           node packages/cli/dist/index.js check \
             --repo . \
             --github-repo "$GITHUB_REPOSITORY" \
             --pr "$PR_NUMBER" \
-            --post-review
+            $POST_FLAG
 
   reply-to-comment:
     name: Reply to @invariantgate Mention
     if: |
       github.event_name == 'issue_comment' &&
       github.event.issue.pull_request &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
       contains(github.event.comment.body, '@invariantgate')
+    permissions:
+      contents: read
+      issues: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

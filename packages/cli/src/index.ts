@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -31,13 +31,26 @@ function hasFlag(args: string[], flag: string): boolean {
   return args.includes(flag);
 }
 
+const SAFE_GIT_REF_RX = /^[a-zA-Z0-9._/~^@+-]+$/;
+
+function isSafeGitRef(ref: string): boolean {
+  return Boolean(ref) && !ref.startsWith("-") && SAFE_GIT_REF_RX.test(ref);
+}
+
 function getLocalChangedFiles(repoRoot: string, baseRef: string, headRef: string): string[] {
+  if (!isSafeGitRef(baseRef) || !isSafeGitRef(headRef)) {
+    throw new Error("Invalid git ref format.");
+  }
   try {
-    const out = execSync(`git diff --name-only --diff-filter=ACM ${baseRef}...${headRef}`, {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const out = execFileSync(
+      "git",
+      ["diff", "--name-only", "--diff-filter=ACM", `${baseRef}...${headRef}`, "--"],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      }
+    );
     return out
       .split(/\r?\n/)
       .map((l) => l.trim())

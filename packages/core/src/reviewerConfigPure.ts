@@ -37,23 +37,37 @@ export const DEFAULT_REVIEWER_CONFIG: ReviewerConfig = {
   },
 };
 
-function globToRegex(glob: string): RegExp {
-  const escaped = glob
+const MAX_IGNORE_PATTERNS = 100;
+const MAX_PATTERN_LENGTH = 200;
+
+function globToRegex(glob: string): RegExp | null {
+  const normalized = glob
+    .trim()
+    .replace(/\*{3,}/g, "**")
+    .replace(/(\*\*\/?){2,}/g, "**/");
+  if (!normalized || normalized.length > MAX_PATTERN_LENGTH) {
+    return null;
+  }
+  const escaped = normalized
     .replace(/[.+^${}()|[\]\\]/g, "\\$&")
     .replace(/\*\*/g, "__DOUBLE_STAR__")
     .replace(/\*/g, "[^/]*")
     .replace(/__DOUBLE_STAR__/g, ".*")
     .replace(/\?/g, ".");
-  return new RegExp(`^${escaped}$`, "i");
+  try {
+    return new RegExp(`^${escaped}$`, "i");
+  } catch {
+    return null;
+  }
 }
 
 export function shouldIgnoreFile(filePath: string, patterns: string[]): boolean {
   const normalized = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
   const parts = normalized.split("/");
   const baseName = parts[parts.length - 1] ?? normalized;
-  for (const pat of patterns) {
-    const rx = globToRegex(pat.trim());
-    if (rx.test(normalized) || rx.test(baseName)) {
+  for (const pat of patterns.slice(0, MAX_IGNORE_PATTERNS)) {
+    const rx = globToRegex(pat);
+    if (rx && (rx.test(normalized) || rx.test(baseName))) {
       return true;
     }
   }

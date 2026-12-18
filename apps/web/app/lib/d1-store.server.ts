@@ -42,11 +42,12 @@ export class D1TruthGraphStore {
         relation TEXT NOT NULL, label TEXT, timestamp TEXT NOT NULL
       )`),
       this.db.prepare(`CREATE TABLE IF NOT EXISTS invariants (
-        id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL DEFAULT '__core__', code TEXT NOT NULL, name TEXT NOT NULL,
         description TEXT NOT NULL, severity TEXT NOT NULL, category TEXT NOT NULL,
         origin TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, target_entity_id TEXT,
         rule_spec_json TEXT NOT NULL, created_at TEXT NOT NULL, learned_from TEXT,
-        false_positive_count INTEGER NOT NULL DEFAULT 0
+        false_positive_count INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(user_id, code)
       )`),
       this.db.prepare(`CREATE TABLE IF NOT EXISTS epistemic_questions (
         id TEXT PRIMARY KEY, user_id TEXT, pr_number INTEGER NOT NULL, invariant_code TEXT NOT NULL,
@@ -73,12 +74,10 @@ export class D1TruthGraphStore {
   }
 
   public async ensureCoreInvariants(): Promise<void> {
-    const existing = new Set((await this.getInvariants()).map((i) => i.code));
     const now = new Date().toISOString();
-
-    if (!existing.has("INV-02")) {
-      await this.upsertInvariant({
-        id: "inv-02",
+    const coreRules: InvariantRule[] = [
+      {
+        id: "core::inv-02",
         code: "INV-02",
         name: "Cross-Replica Atomicity",
         description:
@@ -90,11 +89,9 @@ export class D1TruthGraphStore {
         ruleSpec: { signalKind: "LOCAL_LOCK", requiresPredicate: "service_replicas", condition: "replicas > 1" },
         createdAt: now,
         falsePositiveCount: 0,
-      });
-    }
-    if (!existing.has("INV-04")) {
-      await this.upsertInvariant({
-        id: "inv-04",
+      },
+      {
+        id: "core::inv-04",
         code: "INV-04",
         name: "Auth Consistency & Immediate Revocation",
         description:
@@ -106,11 +103,9 @@ export class D1TruthGraphStore {
         ruleSpec: { signalKind: "CACHE_WRITE", requiresPredicate: "field_class", forbiddenClass: "auth_critical" },
         createdAt: now,
         falsePositiveCount: 0,
-      });
-    }
-    if (!existing.has("INV-07")) {
-      await this.upsertInvariant({
-        id: "inv-07",
+      },
+      {
+        id: "core::inv-07",
         code: "INV-07",
         name: "Payment Retry Idempotency",
         description:
@@ -122,16 +117,43 @@ export class D1TruthGraphStore {
         ruleSpec: { signalKind: "AUTO_RETRY", requiresPredicate: "endpoint_idempotent" },
         createdAt: now,
         falsePositiveCount: 0,
-      });
-    }
+      },
+    ];
+
+    await this.db.batch(
+      coreRules.map((rule) =>
+        this.db
+          .prepare(`
+            INSERT INTO invariants (
+              id, user_id, code, name, description, severity, category, origin,
+              active, target_entity_id, rule_spec_json, created_at, learned_from, false_positive_count
+            ) VALUES (?, '__core__', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)
+            ON CONFLICT(user_id, code) DO NOTHING
+          `)
+          .bind(
+            rule.id,
+            rule.code,
+            rule.name,
+            rule.description,
+            rule.severity,
+            rule.category,
+            rule.origin,
+            1,
+            null,
+            JSON.stringify(rule.ruleSpec),
+            rule.createdAt
+          )
+      )
+    );
   }
 
-  /** Clears ONLY the current user's rows — never touches other users' data. */
+  /** Clears ONLY the current user's rows — never touches other users' data or global CORE defaults. */
   public async clearAll(): Promise<void> {
     await this.db.batch([
       this.db.prepare("DELETE FROM decisions WHERE user_id = ?").bind(this.scopeId),
       this.db.prepare("DELETE FROM evaluations WHERE user_id = ?").bind(this.scopeId),
       this.db.prepare("DELETE FROM epistemic_questions WHERE user_id = ?").bind(this.scopeId),
+      this.db.prepare("DELETE FROM invariants WHERE user_id = ?").bind(this.scopeId),
       this.db.prepare("DELETE FROM edges WHERE user_id = ?").bind(this.scopeId),
       this.db.prepare("DELETE FROM facts WHERE user_id = ?").bind(this.scopeId),
       this.db.prepare("DELETE FROM entities WHERE user_id = ?").bind(this.scopeId),
@@ -359,17 +381,18 @@ export class D1TruthGraphStore {
     await this.db
       .prepare(`
         INSERT INTO invariants (
-          id, code, name, description, severity, category, origin,
+          id, user_id, code, name, description, severity, category, origin,
           active, target_entity_id, rule_spec_json, created_at, learned_from, false_positive_count
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(code) DO UPDATE SET
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, code) DO UPDATE SET
           name = excluded.name, description = excluded.description, severity = excluded.severity,
           active = excluded.active, target_entity_id = excluded.target_entity_id,
           rule_spec_json = excluded.rule_spec_json, learned_from = excluded.learned_from,
           false_positive_count = excluded.false_positive_count
       `)
       .bind(
-        rule.id,
+        this.scopedKey(rule.id),
+        this.scopeId,
         rule.code,
         rule.name,
         rule.description,
@@ -386,26 +409,47 @@ export class D1TruthGraphStore {
       .run();
   }
 
+  private mergeScopedInvariants(
+    rows: Record<string, unknown>[],
+    onlyActive = false
+  ): InvariantRule[] {
+    const byCode = new Map<string, InvariantRule>();
+    // Apply __core__ defaults first, then tenant-scoped overrides
+    const sorted = [...rows].sort((a, b) => {
+      const aCore = String(a.user_id) === "__core__" ? 0 : 1;
+      const bCore = String(b.user_id) === "__core__" ? 0 : 1;
+      return aCore - bCore;
+    });
+    for (const r of sorted) {
+      const code = String(r.code);
+      const rawId = String(r.id);
+      const cleanId = rawId.startsWith("core::") ? rawId.slice(6) : this.unscopeKey(rawId);
+      byCode.set(code, {
+        id: cleanId,
+        code,
+        name: String(r.name),
+        description: String(r.description),
+        severity: r.severity as InvariantRule["severity"],
+        category: r.category as InvariantRule["category"],
+        origin: r.origin as InvariantRule["origin"],
+        active: Number(r.active) === 1,
+        targetEntityId: r.target_entity_id ? String(r.target_entity_id) : undefined,
+        ruleSpec: JSON.parse(String(r.rule_spec_json)),
+        createdAt: String(r.created_at),
+        learnedFrom: r.learned_from ? String(r.learned_from) : undefined,
+        falsePositiveCount: Number(r.false_positive_count ?? 0),
+      });
+    }
+    const merged = Array.from(byCode.values()).sort((a, b) => a.code.localeCompare(b.code));
+    return onlyActive ? merged.filter((r) => r.active) : merged;
+  }
+
   public async getInvariants(onlyActive = false): Promise<InvariantRule[]> {
-    const sql = onlyActive
-      ? "SELECT * FROM invariants WHERE active = 1 ORDER BY code"
-      : "SELECT * FROM invariants ORDER BY code";
-    const { results } = await this.db.prepare(sql).all<Record<string, unknown>>();
-    return results.map((r) => ({
-      id: String(r.id),
-      code: String(r.code),
-      name: String(r.name),
-      description: String(r.description),
-      severity: r.severity as InvariantRule["severity"],
-      category: r.category as InvariantRule["category"],
-      origin: r.origin as InvariantRule["origin"],
-      active: Number(r.active) === 1,
-      targetEntityId: r.target_entity_id ? String(r.target_entity_id) : undefined,
-      ruleSpec: JSON.parse(String(r.rule_spec_json)),
-      createdAt: String(r.created_at),
-      learnedFrom: r.learned_from ? String(r.learned_from) : undefined,
-      falsePositiveCount: Number(r.false_positive_count ?? 0),
-    }));
+    const { results } = await this.db
+      .prepare("SELECT * FROM invariants WHERE user_id IN ('__core__', ?) ORDER BY code")
+      .bind(this.scopeId)
+      .all<Record<string, unknown>>();
+    return this.mergeScopedInvariants(results, onlyActive);
   }
 
   public async upsertEpistemicQuestion(q: EpistemicQuestion): Promise<void> {
@@ -558,7 +602,7 @@ export class D1TruthGraphStore {
       this.db.prepare("SELECT * FROM entities WHERE user_id = ? ORDER BY type, name").bind(this.scopeId),
       this.db.prepare("SELECT * FROM facts WHERE user_id = ? ORDER BY timestamp DESC").bind(this.scopeId),
       this.db.prepare("SELECT * FROM edges WHERE user_id = ? ORDER BY timestamp DESC").bind(this.scopeId),
-      this.db.prepare("SELECT * FROM invariants ORDER BY code"),
+      this.db.prepare("SELECT * FROM invariants WHERE user_id IN ('__core__', ?) ORDER BY code").bind(this.scopeId),
       this.db.prepare("SELECT * FROM epistemic_questions WHERE user_id = ? AND status = 'OPEN' ORDER BY pr_number").bind(this.scopeId),
       this.db.prepare("SELECT * FROM decisions WHERE user_id = ? ORDER BY timestamp DESC").bind(this.scopeId),
       this.db.prepare("SELECT result_json FROM evaluations WHERE user_id = ? ORDER BY evaluated_at DESC LIMIT ?").bind(this.scopeId, evalLimit),
@@ -600,21 +644,10 @@ export class D1TruthGraphStore {
       timestamp: String(r.timestamp),
     }));
 
-    const invariants: InvariantRule[] = ((invariantsRes.results ?? []) as Record<string, unknown>[]).map((r) => ({
-      id: String(r.id),
-      code: String(r.code),
-      name: String(r.name),
-      description: String(r.description),
-      severity: r.severity as InvariantRule["severity"],
-      category: r.category as InvariantRule["category"],
-      origin: r.origin as InvariantRule["origin"],
-      active: Number(r.active) === 1,
-      targetEntityId: r.target_entity_id ? String(r.target_entity_id) : undefined,
-      ruleSpec: JSON.parse(String(r.rule_spec_json)),
-      createdAt: String(r.created_at),
-      learnedFrom: r.learned_from ? String(r.learned_from) : undefined,
-      falsePositiveCount: Number(r.false_positive_count ?? 0),
-    }));
+    const invariants: InvariantRule[] = this.mergeScopedInvariants(
+      (invariantsRes.results ?? []) as Record<string, unknown>[],
+      false
+    );
 
     const openQuestions: EpistemicQuestion[] = ((questionsRes.results ?? []) as Record<string, unknown>[]).map((r) => ({
       id: this.unscopeKey(String(r.id)),

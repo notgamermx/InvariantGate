@@ -102,7 +102,7 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   return data(
     {
       user,
-      hasOAuthGitHubToken: Boolean(getGitHubTokenFromCookie(request)),
+      hasOAuthGitHubToken: Boolean(await getGitHubTokenFromCookie(request, env)),
       supabaseConfigured: isSupabaseConfigured(env),
       turnstileSiteKey: env.TURNSTILE_SITE_KEY ?? "",
       turnstileEnabled: Boolean(env.TURNSTILE_SECRET && env.TURNSTILE_SITE_KEY),
@@ -200,7 +200,7 @@ export default function AppLayout() {
   );
   const [reviewerConfig, setReviewerConfig] = useState<ReviewerConfig>(initialReviewerConfig);
 
-  // OpenAI-compatible AI Provider Settings (persisted in localStorage)
+  // OpenAI-compatible AI Provider Settings (URL/model in localStorage; API key in sessionStorage only)
   const [aiBaseUrl, setAiBaseUrl] = useState<string>(
     initialReviewerConfig.ai?.baseUrl ?? "https://api.openai.com/v1"
   );
@@ -221,8 +221,21 @@ export default function AppLayout() {
         };
         if (parsed.baseUrl) setAiBaseUrl(parsed.baseUrl);
         if (parsed.model) setAiModel(parsed.model);
-        if (typeof parsed.apiKey === "string") setAiApiKey(parsed.apiKey);
+        // Migrate & scrub any legacy API key from localStorage into sessionStorage
+        if (typeof parsed.apiKey === "string" && parsed.apiKey) {
+          setAiApiKey(parsed.apiKey);
+          window.sessionStorage.setItem("invariantgate_ai_key", parsed.apiKey);
+          window.localStorage.setItem(
+            "invariantgate_ai_provider",
+            JSON.stringify({
+              baseUrl: parsed.baseUrl ?? aiBaseUrl,
+              model: parsed.model ?? aiModel,
+            })
+          );
+        }
       }
+      const sessionKey = window.sessionStorage.getItem("invariantgate_ai_key");
+      if (sessionKey) setAiApiKey(sessionKey);
     } catch {
       // ignore storage errors
     } finally {
@@ -235,8 +248,13 @@ export default function AppLayout() {
     try {
       window.localStorage.setItem(
         "invariantgate_ai_provider",
-        JSON.stringify({ baseUrl: aiBaseUrl, model: aiModel, apiKey: aiApiKey })
+        JSON.stringify({ baseUrl: aiBaseUrl, model: aiModel })
       );
+      if (aiApiKey) {
+        window.sessionStorage.setItem("invariantgate_ai_key", aiApiKey);
+      } else {
+        window.sessionStorage.removeItem("invariantgate_ai_key");
+      }
     } catch {
       // ignore
     }
