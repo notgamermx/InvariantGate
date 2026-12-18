@@ -188,6 +188,12 @@ export default function AppLayout() {
   const navigate = useNavigate();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setSidebarCollapsed(true);
+    }
+  }, []);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
   const [notice, setNotice] = useState<{ kind: "info" | "error"; text: string } | null>(null);
@@ -529,9 +535,36 @@ export default function AppLayout() {
             )}
           </NavLink>
 
-          {!sidebarCollapsed && (
-            <div className="pt-2 border-t border-[#1E1E22] mt-2">
-              {user ? (
+          <div className="pt-2 border-t border-[#1E1E22] mt-2">
+            {user ? (
+              sidebarCollapsed ? (
+                <div className="flex flex-col items-center gap-2 py-1">
+                  {user.avatarUrl ? (
+                    <img
+                      src={user.avatarUrl}
+                      alt={user.login}
+                      title={`@${user.login}`}
+                      className="h-6 w-6 rounded-full border border-[#2C2C34]"
+                    />
+                  ) : (
+                    <div
+                      title={`@${user.login}`}
+                      className="h-6 w-6 rounded-full bg-[#222228] flex items-center justify-center text-[10px] font-mono text-white"
+                    >
+                      {user.login.slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+                  <Form method="post" action="/auth/logout">
+                    <button
+                      type="submit"
+                      className="p-1.5 text-[#7E7E87] hover:text-white transition"
+                      title="Sign out"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                    </button>
+                  </Form>
+                </div>
+              ) : (
                 <div className="flex items-center justify-between gap-2 px-1.5 py-1">
                   <div className="flex items-center gap-2 min-w-0">
                     {user.avatarUrl ? (
@@ -562,19 +595,22 @@ export default function AppLayout() {
                     </button>
                   </Form>
                 </div>
-              ) : (
-                <Link
-                  to="/login"
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg bg-[#16161B] border border-[#26262E] hover:border-[#3E3E4A] text-xs text-white transition"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Github className="h-3.5 w-3.5" />
-                    Sign in with GitHub
-                  </span>
-                </Link>
-              )}
-            </div>
-          )}
+              )
+            ) : (
+              <Link
+                to="/login"
+                title="Sign in with GitHub"
+                className={`w-full flex items-center ${
+                  sidebarCollapsed ? "justify-center px-1.5" : "justify-between px-2.5"
+                } py-2 rounded-lg bg-[#16161B] border border-[#26262E] hover:border-[#3E3E4A] text-xs text-white transition`}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Github className="h-3.5 w-3.5 shrink-0" />
+                  {!sidebarCollapsed && <span>Sign in with GitHub</span>}
+                </span>
+              </Link>
+            )}
+          </div>
         </div>
       </aside>
 

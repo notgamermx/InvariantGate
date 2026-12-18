@@ -408,7 +408,7 @@ export default function ReviewIndexRoute() {
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <input
                       type="text"
-                      placeholder="owner/repo or https://github.com/owner/repo"
+                      placeholder="owner/repo or GitHub PR URL"
                       value={ghRepo}
                       onChange={(e) => handleRepoInputChange(e.target.value)}
                       className="sm:col-span-2 h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white placeholder-[#5E5E68]"
