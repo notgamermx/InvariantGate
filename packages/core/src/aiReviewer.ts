@@ -284,88 +284,95 @@ IMPORTANT:
 - Never invent non-existent code or nitpick formatting/style.
 - If the diff is clean and well-tested, return an empty "issues" array or only genuine edge-case/hardening improvements (LOW/MEDIUM), while still providing a thorough "summary", "walkthrough", and "highlights".`;
 
-  for (let i = 0; i < chunks.length; i++) {
-    const chunk = chunks[i];
-    const diffText = chunk
-      .map((c) => `### File: ${c.filename}\n\`\`\`diff\n${c.annotatedPatch}\n\`\`\``)
-      .join("\n\n");
+  const CONCURRENCY = 3;
+  for (let start = 0; start < chunks.length; start += CONCURRENCY) {
+    const batch = chunks.slice(start, start + CONCURRENCY);
+    const batchResponses = await Promise.all(
+      batch.map(async (chunk, offset) => {
+        const idx = start + offset;
+        const diffText = chunk
+          .map((c) => `### File: ${c.filename}\n\`\`\`diff\n${c.annotatedPatch}\n\`\`\``)
+          .join("\n\n");
 
-    const userPrompt = `PR Title: ${params.prTitle}
+        const userPrompt = `PR Title: ${params.prTitle}
 PR Description: ${params.prBody ?? "(none)"}
-Chunk ${i + 1} of ${chunks.length}:
+Chunk ${idx + 1} of ${chunks.length}:
 
 ${diffText}`;
 
-    const raw = await callOpenAiCompatible(
-      params.settings,
-      [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-      false
+        const raw = await callOpenAiCompatible(
+          params.settings,
+          [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+          false
+        );
+        return { chunk, parsed: extractJsonObject(raw) };
+      })
     );
 
-    const parsed = extractJsonObject(raw);
-    if (typeof parsed.summary === "string" && parsed.summary.trim()) {
-      summaries.push(parsed.summary.trim());
-    }
-
-    if (Array.isArray(parsed.walkthrough)) {
-      for (const w of parsed.walkthrough) {
-        if (w && typeof w === "object") {
-          const obj = w as Record<string, unknown>;
-          const f = String(obj.file ?? "").trim();
-          const s = String(obj.summary ?? "").trim();
-          if (f && s) walkthroughMap.set(f, s);
-        }
+    for (const { chunk, parsed } of batchResponses) {
+      if (typeof parsed.summary === "string" && parsed.summary.trim()) {
+        summaries.push(parsed.summary.trim());
       }
-    }
 
-    if (Array.isArray(parsed.highlights)) {
-      for (const h of parsed.highlights) {
-        if (typeof h === "string" && h.trim() && !highlights.includes(h.trim())) {
-          highlights.push(h.trim());
-        }
-      }
-    }
-
-    const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
-    const validLinesByFile = new Map(chunk.map((c) => [c.filename, c.validLines]));
-
-    for (const item of rawIssues) {
-      if (!item || typeof item !== "object") continue;
-      const obj = item as Record<string, unknown>;
-      const filePath = String(obj.path ?? chunk[0]?.filename ?? "");
-      let line = Number(obj.line ?? 0);
-      const validSet = validLinesByFile.get(filePath);
-      if (validSet && validSet.size > 0 && !validSet.has(line)) {
-        // Snap to nearest valid line in the diff so GitHub's inline review API accepts it
-        let nearest = Array.from(validSet)[0];
-        let bestDist = Math.abs(nearest - line);
-        for (const candidate of validSet) {
-          const dist = Math.abs(candidate - line);
-          if (dist < bestDist) {
-            bestDist = dist;
-            nearest = candidate;
+      if (Array.isArray(parsed.walkthrough)) {
+        for (const w of parsed.walkthrough) {
+          if (w && typeof w === "object") {
+            const obj = w as Record<string, unknown>;
+            const f = String(obj.file ?? "").trim();
+            const s = String(obj.summary ?? "").trim();
+            if (f && s) walkthroughMap.set(f, s);
           }
         }
-        line = nearest;
       }
 
-      const sev = String(obj.severity ?? "MEDIUM").toUpperCase();
-      allIssues.push({
-        path: filePath,
-        line: line > 0 ? line : 1,
-        severity:
-          sev === "CRITICAL" || sev === "HIGH" || sev === "MEDIUM" || sev === "LOW"
-            ? sev
-            : "MEDIUM",
-        category: obj.category ? String(obj.category).toUpperCase() : undefined,
-        ruleId: obj.ruleId ? String(obj.ruleId) : undefined,
-        title: String(obj.title ?? "Review Issue"),
-        comment: String(obj.comment ?? ""),
-        suggestion: obj.suggestion ? String(obj.suggestion) : undefined,
-      });
+      if (Array.isArray(parsed.highlights)) {
+        for (const h of parsed.highlights) {
+          if (typeof h === "string" && h.trim() && !highlights.includes(h.trim())) {
+            highlights.push(h.trim());
+          }
+        }
+      }
+
+      const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
+      const validLinesByFile = new Map(chunk.map((c) => [c.filename, c.validLines]));
+
+      for (const item of rawIssues) {
+        if (!item || typeof item !== "object") continue;
+        const obj = item as Record<string, unknown>;
+        const filePath = String(obj.path ?? chunk[0]?.filename ?? "");
+        let line = Number(obj.line ?? 0);
+        const validSet = validLinesByFile.get(filePath);
+        if (validSet && validSet.size > 0 && !validSet.has(line)) {
+          let nearest = Array.from(validSet)[0];
+          let bestDist = Math.abs(nearest - line);
+          for (const candidate of validSet) {
+            const dist = Math.abs(candidate - line);
+            if (dist < bestDist) {
+              bestDist = dist;
+              nearest = candidate;
+            }
+          }
+          line = nearest;
+        }
+
+        const sev = String(obj.severity ?? "MEDIUM").toUpperCase();
+        allIssues.push({
+          path: filePath,
+          line: line > 0 ? line : 1,
+          severity:
+            sev === "CRITICAL" || sev === "HIGH" || sev === "MEDIUM" || sev === "LOW"
+              ? sev
+              : "MEDIUM",
+          category: obj.category ? String(obj.category).toUpperCase() : undefined,
+          ruleId: obj.ruleId ? String(obj.ruleId) : undefined,
+          title: String(obj.title ?? "Review Issue"),
+          comment: String(obj.comment ?? ""),
+          suggestion: obj.suggestion ? String(obj.suggestion) : undefined,
+        });
+      }
     }
   }
 

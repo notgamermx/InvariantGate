@@ -16,16 +16,16 @@ import {
   type TruthGraphSnapshot,
 } from "@invariantgate/core/edge";
 
-export class D1TruthGraphStore {
-  private initialized = false;
+let isolateSchemaReady = false;
 
+export class D1TruthGraphStore {
   constructor(
     private readonly db: D1Database,
     private readonly scopeId: string
   ) {}
 
   public async ensureInitialized(): Promise<void> {
-    if (this.initialized) return;
+    if (isolateSchemaReady) return;
     await this.db.batch([
       this.db.prepare(`CREATE TABLE IF NOT EXISTS entities (
         id TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL, type TEXT NOT NULL,
@@ -69,7 +69,7 @@ export class D1TruthGraphStore {
       )`),
     ]);
     await this.ensureCoreInvariants();
-    this.initialized = true;
+    isolateSchemaReady = true;
   }
 
   public async ensureCoreInvariants(): Promise<void> {
@@ -539,16 +539,136 @@ export class D1TruthGraphStore {
     }));
   }
 
-  public async getSnapshot(): Promise<TruthGraphSnapshot> {
-    const [entities, facts, edges, invariants, openQuestions, decisions] = await Promise.all([
-      this.getEntities(),
-      this.getFacts(),
-      this.getEdges(),
-      this.getInvariants(),
-      this.getEpistemicQuestions("OPEN"),
-      this.getDecisions(),
+  /** Fetches entire workspace bootstrap in ONE single D1 batch round-trip. */
+  public async getBootstrapPayload(evalLimit = 50): Promise<{
+    snapshot: TruthGraphSnapshot;
+    evaluations: EvaluationResult[];
+    reviewerConfig: ReviewerConfig;
+  }> {
+    const [
+      entitiesRes,
+      factsRes,
+      edgesRes,
+      invariantsRes,
+      questionsRes,
+      decisionsRes,
+      evalsRes,
+      configRes,
+    ] = await this.db.batch([
+      this.db.prepare("SELECT * FROM entities WHERE user_id = ? ORDER BY type, name").bind(this.scopeId),
+      this.db.prepare("SELECT * FROM facts WHERE user_id = ? ORDER BY timestamp DESC").bind(this.scopeId),
+      this.db.prepare("SELECT * FROM edges WHERE user_id = ? ORDER BY timestamp DESC").bind(this.scopeId),
+      this.db.prepare("SELECT * FROM invariants ORDER BY code"),
+      this.db.prepare("SELECT * FROM epistemic_questions WHERE user_id = ? AND status = 'OPEN' ORDER BY pr_number").bind(this.scopeId),
+      this.db.prepare("SELECT * FROM decisions WHERE user_id = ? ORDER BY timestamp DESC").bind(this.scopeId),
+      this.db.prepare("SELECT result_json FROM evaluations WHERE user_id = ? ORDER BY evaluated_at DESC LIMIT ?").bind(this.scopeId, evalLimit),
+      this.db.prepare("SELECT config_json FROM reviewer_config WHERE id = ?").bind(`cfg:${this.scopeId}`),
     ]);
-    return { entities, facts, edges, invariants, openQuestions, decisions };
+
+    const entities: Entity[] = ((entitiesRes.results ?? []) as Record<string, unknown>[]).map((r) => ({
+      id: this.unscopeKey(String(r.id)),
+      name: String(r.name),
+      type: r.type as Entity["type"],
+      description: String(r.description),
+      ownerHandle: r.owner_handle ? String(r.owner_handle) : undefined,
+      metadata: r.metadata_json ? JSON.parse(String(r.metadata_json)) : undefined,
+      createdAt: String(r.created_at),
+    }));
+
+    const facts: Fact[] = ((factsRes.results ?? []) as Record<string, unknown>[]).map((r) => ({
+      id: this.unscopeKey(String(r.id)),
+      entityId: String(r.entity_id),
+      predicate: String(r.predicate),
+      value: String(r.value),
+      status: r.status as Fact["status"],
+      confidence: Number(r.confidence),
+      sourceType: r.source_type as Fact["sourceType"],
+      sourceRef: String(r.source_ref),
+      sourceLabel: String(r.source_label),
+      commitHash: r.commit_hash ? String(r.commit_hash) : undefined,
+      timestamp: String(r.timestamp),
+      supersededByFactId: r.superseded_by_fact_id ? String(r.superseded_by_fact_id) : undefined,
+      notes: r.notes ? String(r.notes) : undefined,
+    }));
+
+    const edges: GraphEdge[] = ((edgesRes.results ?? []) as Record<string, unknown>[]).map((r) => ({
+      id: this.unscopeKey(String(r.id)),
+      fromId: String(r.from_id),
+      toId: String(r.to_id),
+      relation: r.relation as GraphEdge["relation"],
+      label: r.label ? String(r.label) : undefined,
+      timestamp: String(r.timestamp),
+    }));
+
+    const invariants: InvariantRule[] = ((invariantsRes.results ?? []) as Record<string, unknown>[]).map((r) => ({
+      id: String(r.id),
+      code: String(r.code),
+      name: String(r.name),
+      description: String(r.description),
+      severity: r.severity as InvariantRule["severity"],
+      category: r.category as InvariantRule["category"],
+      origin: r.origin as InvariantRule["origin"],
+      active: Number(r.active) === 1,
+      targetEntityId: r.target_entity_id ? String(r.target_entity_id) : undefined,
+      ruleSpec: JSON.parse(String(r.rule_spec_json)),
+      createdAt: String(r.created_at),
+      learnedFrom: r.learned_from ? String(r.learned_from) : undefined,
+      falsePositiveCount: Number(r.false_positive_count ?? 0),
+    }));
+
+    const openQuestions: EpistemicQuestion[] = ((questionsRes.results ?? []) as Record<string, unknown>[]).map((r) => ({
+      id: this.unscopeKey(String(r.id)),
+      prNumber: Number(r.pr_number),
+      invariantCode: String(r.invariant_code),
+      unknownFactId: String(r.unknown_fact_id),
+      entityId: String(r.entity_id),
+      predicate: String(r.predicate),
+      ownerHandle: String(r.owner_handle),
+      ownerTeam: String(r.owner_team),
+      question: String(r.question),
+      contextSummary: String(r.context_summary),
+      options: JSON.parse(String(r.options_json)),
+      status: r.status as EpistemicQuestion["status"],
+      resolvedOptionId: r.resolved_option_id ? String(r.resolved_option_id) : undefined,
+      resolvedBy: r.resolved_by ? String(r.resolved_by) : undefined,
+      resolvedAt: r.resolved_at ? String(r.resolved_at) : undefined,
+    }));
+
+    const decisions: DecisionLogEntry[] = ((decisionsRes.results ?? []) as Record<string, unknown>[]).map((r) => ({
+      id: this.unscopeKey(String(r.id)),
+      prNumber: Number(r.pr_number),
+      decisionType: r.decision_type as DecisionLogEntry["decisionType"],
+      actor: String(r.actor),
+      summary: String(r.summary),
+      factId: r.fact_id ? String(r.fact_id) : undefined,
+      invariantCode: r.invariant_code ? String(r.invariant_code) : undefined,
+      timestamp: String(r.timestamp),
+    }));
+
+    const evaluations: EvaluationResult[] = ((evalsRes.results ?? []) as { result_json: string }[]).map(
+      (r) => JSON.parse(r.result_json) as EvaluationResult
+    );
+
+    let reviewerConfig: ReviewerConfig = { ...DEFAULT_REVIEWER_CONFIG };
+    const cfgRows = (configRes.results ?? []) as { config_json: string }[];
+    if (cfgRows[0]?.config_json) {
+      try {
+        reviewerConfig = JSON.parse(cfgRows[0].config_json) as ReviewerConfig;
+      } catch {
+        // fallback to default
+      }
+    }
+
+    return {
+      snapshot: { entities, facts, edges, invariants, openQuestions, decisions },
+      evaluations,
+      reviewerConfig,
+    };
+  }
+
+  public async getSnapshot(): Promise<TruthGraphSnapshot> {
+    const { snapshot } = await this.getBootstrapPayload(0);
+    return snapshot;
   }
 }
 

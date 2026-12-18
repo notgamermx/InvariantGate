@@ -39,15 +39,18 @@ export async function loader({ request }: LoaderFunctionArgs) {
       updated_at: string;
     }>;
 
-    return Response.json({
-      repos: raw.map((r) => ({
-        id: r.id,
-        fullName: r.full_name,
-        isPrivate: r.private,
-        defaultBranch: r.default_branch,
-        updatedAt: r.updated_at,
-      })),
-    });
+    return Response.json(
+      {
+        repos: raw.map((r) => ({
+          id: r.id,
+          fullName: r.full_name,
+          isPrivate: r.private,
+          defaultBranch: r.default_branch,
+          updatedAt: r.updated_at,
+        })),
+      },
+      { headers: { "Cache-Control": "private, max-age=60" } }
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to load repositories";
     return Response.json({ error: message }, { status: 500 });

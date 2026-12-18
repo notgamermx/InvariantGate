@@ -71,27 +71,28 @@ export async function fetchGitHubPullRequest(
   ignoredFiles: string[];
 }> {
   const headers = ghHeaders(token);
-  const prRes = await fetch(`https://api.github.com/repos/${repoFullName}/pulls/${prNumber}`, {
-    headers,
-  });
+  const [prRes, filesRes] = await Promise.all([
+    fetch(`https://api.github.com/repos/${repoFullName}/pulls/${prNumber}`, { headers }),
+    fetch(`https://api.github.com/repos/${repoFullName}/pulls/${prNumber}/files?per_page=100`, {
+      headers,
+    }),
+  ]);
   if (!prRes.ok) {
     const errText = await prRes.text();
     throw new Error(`GitHub PR fetch failed (${prRes.status}): ${errText}`);
   }
-  const pr = (await prRes.json()) as GitHubPrMetadata;
-
-  const filesRes = await fetch(
-    `https://api.github.com/repos/${repoFullName}/pulls/${prNumber}/files?per_page=100`,
-    { headers }
-  );
   if (!filesRes.ok) {
     const errText = await filesRes.text();
     throw new Error(`GitHub PR files fetch failed (${filesRes.status}): ${errText}`);
   }
-  const rawFiles = (await filesRes.json()) as GitHubPrFile[];
 
-  const fetchedFiles: FetchedPrFile[] = [];
+  const [pr, rawFiles] = (await Promise.all([prRes.json(), filesRes.json()])) as [
+    GitHubPrMetadata,
+    GitHubPrFile[],
+  ];
+
   const ignoredFiles: string[] = [];
+  const candidateFiles: GitHubPrFile[] = [];
 
   for (const f of rawFiles) {
     if (f.status === "removed") continue;
@@ -99,34 +100,41 @@ export async function fetchGitHubPullRequest(
       ignoredFiles.push(f.filename);
       continue;
     }
+    candidateFiles.push(f);
+  }
 
-    const lang = inferLanguageFromFilename(f.filename);
-    const patch = f.patch ?? "";
-
-    // Fetch full file contents for AST-supported languages so Tree-sitter parses valid syntax trees
-    let content = "";
-    if (lang) {
-      const contentRes = await fetch(
-        `https://api.github.com/repos/${repoFullName}/contents/${encodeURIComponent(f.filename)}?ref=${encodeURIComponent(pr.head.sha)}`,
-        {
-          headers: {
-            ...headers,
-            Accept: "application/vnd.github.raw+json",
-          },
+  // Fetch file contents concurrently in bounded batches of 8
+  const fetchedFiles: FetchedPrFile[] = [];
+  const BATCH_SIZE = 8;
+  for (let i = 0; i < candidateFiles.length; i += BATCH_SIZE) {
+    const batch = candidateFiles.slice(i, i + BATCH_SIZE);
+    const batchResults = await Promise.all(
+      batch.map(async (f): Promise<FetchedPrFile | null> => {
+        const lang = inferLanguageFromFilename(f.filename);
+        const patch = f.patch ?? "";
+        let content = "";
+        if (lang) {
+          const contentRes = await fetch(
+            `https://api.github.com/repos/${repoFullName}/contents/${encodeURIComponent(f.filename)}?ref=${encodeURIComponent(pr.head.sha)}`,
+            {
+              headers: {
+                ...headers,
+                Accept: "application/vnd.github.raw+json",
+              },
+            }
+          );
+          if (contentRes.ok) {
+            content = await contentRes.text();
+          }
         }
-      );
-      if (contentRes.ok) {
-        content = await contentRes.text();
-      }
-    }
-
-    if (lang || patch) {
-      fetchedFiles.push({
-        filename: f.filename,
-        language: lang,
-        content,
-        patch,
-      });
+        if (lang || patch) {
+          return { filename: f.filename, language: lang, content, patch };
+        }
+        return null;
+      })
+    );
+    for (const item of batchResults) {
+      if (item) fetchedFiles.push(item);
     }
   }
 

@@ -10,7 +10,7 @@ import {
   useNavigate,
   useOutletContext,
 } from "react-router";
-import type { LoaderFunctionArgs, MetaFunction } from "react-router";
+import type { LoaderFunctionArgs, MetaFunction, ShouldRevalidateFunction } from "react-router";
 import type {
   EvaluationResult,
   ReviewerConfig,
@@ -83,15 +83,21 @@ export const meta: MetaFunction = () => [
   },
 ];
 
+/** Keep sidebar navigation 0ms instant — only revalidate layout loader on form submissions (e.g. logout). */
+export const shouldRevalidate: ShouldRevalidateFunction = ({
+  defaultShouldRevalidate,
+  formMethod,
+}) => (formMethod ? defaultShouldRevalidate : false);
+
 export async function loader({ request, context }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env & SupabaseEnv & TurnstileEnv;
   const { scopeId, user, headers } = await resolveTenantScope(request, env);
   const store = await getD1Store(env.DB, scopeId);
-  const [initialSnapshot, initialEvaluations, initialReviewerConfig] = await Promise.all([
-    store.getSnapshot(),
-    store.getRecentEvaluations(50),
-    store.getReviewerConfig(),
-  ]);
+  const {
+    snapshot: initialSnapshot,
+    evaluations: initialEvaluations,
+    reviewerConfig: initialReviewerConfig,
+  } = await store.getBootstrapPayload(50);
 
   return data(
     {
@@ -407,6 +413,7 @@ export default function AppLayout() {
                   key={item.to}
                   to={item.to}
                   end={item.end}
+                  prefetch="intent"
                   title={item.label}
                   className={({ isActive }) =>
                     `w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition ${
@@ -445,6 +452,7 @@ export default function AppLayout() {
           <div className="border-t border-[#1E1E22] pt-3 space-y-0.5">
             <NavLink
               to="/analytics"
+              prefetch="intent"
               title="Analytics"
               className={({ isActive }) =>
                 `w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] transition ${
@@ -478,6 +486,7 @@ export default function AppLayout() {
         <div className="border-t border-[#1E1E22] pt-3 space-y-0.5">
           <NavLink
             to="/settings"
+            prefetch="intent"
             title="AI Provider & Settings"
             className={({ isActive }) =>
               `w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] transition ${

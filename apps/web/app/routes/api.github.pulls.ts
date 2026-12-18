@@ -41,16 +41,19 @@ export async function loader({ request }: LoaderFunctionArgs) {
       updated_at: string;
     }>;
 
-    return Response.json({
-      pulls: raw.map((p) => ({
-        number: p.number,
-        title: p.title,
-        state: p.state,
-        draft: Boolean(p.draft),
-        author: p.user?.login ?? "unknown",
-        updatedAt: p.updated_at,
-      })),
-    });
+    return Response.json(
+      {
+        pulls: raw.map((p) => ({
+          number: p.number,
+          title: p.title,
+          state: p.state,
+          draft: Boolean(p.draft),
+          author: p.user?.login ?? "unknown",
+          updatedAt: p.updated_at,
+        })),
+      },
+      { headers: { "Cache-Control": "private, max-age=30" } }
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to load pull requests";
     return Response.json({ error: message }, { status: 500 });
