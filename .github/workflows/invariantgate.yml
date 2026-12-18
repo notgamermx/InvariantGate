@@ -1,0 +1,76 @@
+name: InvariantGate PR Reviewer
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  review-pr:
+    name: Review PR Diff & System Invariants
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install & Build InvariantGate
+        run: |
+          npm ci
+          npm run build:core
+          npm run build:cli
+
+      - name: Run InvariantGate (AST + OpenAI-Compatible AI + .reviewer.yml)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          AI_BASE_URL: ${{ vars.AI_BASE_URL || 'https://api.openai.com/v1' }}
+          AI_MODEL: ${{ vars.AI_MODEL || 'gpt-4o-mini' }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+        run: |
+          node packages/cli/dist/index.js check \
+            --repo . \
+            --github-repo "$GITHUB_REPOSITORY" \
+            --pr "$PR_NUMBER" \
+            --post-review
+
+  reply-to-comment:
+    name: Reply to @invariantgate Mention
+    if: |
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      contains(github.event.comment.body, '@invariantgate')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm ci && npm run build:core && npm run build:cli
+      - env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          AI_BASE_URL: ${{ vars.AI_BASE_URL || 'https://api.openai.com/v1' }}
+          AI_MODEL: ${{ vars.AI_MODEL || 'gpt-4o-mini' }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+        run: |
+          node packages/cli/dist/index.js reply \
+            --repo . \
+            --github-repo "$GITHUB_REPOSITORY" \
+            --pr "$PR_NUMBER"

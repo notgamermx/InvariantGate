@@ -1,0 +1,312 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { TruthGraphStore } from "./db.js";
+import { parseCodeSignals } from "./parser.js";
+
+/**
+ * Ensures only the core deterministic invariant rules exist in the SQLite store.
+ * Zero fake services, zero fake PRs, zero mock facts.
+ */
+export function ensureCoreInvariants(store: TruthGraphStore): void {
+  const existing = new Set(store.getInvariants().map((i) => i.code));
+  const now = new Date().toISOString();
+
+  if (!existing.has("INV-02")) {
+    store.upsertInvariant({
+      id: "inv-02",
+      code: "INV-02",
+      name: "Cross-Replica Atomicity",
+      description:
+        "Services running with service_replicas > 1 MUST NOT use process-local or JVM-local locks (synchronized, ReentrantLock, in-memory Mutex) for state mutation.",
+      severity: "CRITICAL",
+      category: "CONCURRENCY",
+      origin: "CORE",
+      active: true,
+      ruleSpec: {
+        signalKind: "LOCAL_LOCK",
+        requiresPredicate: "service_replicas",
+        condition: "replicas > 1",
+      },
+      createdAt: now,
+      falsePositiveCount: 0,
+    });
+  }
+
+  if (!existing.has("INV-04")) {
+    store.upsertInvariant({
+      id: "inv-04",
+      code: "INV-04",
+      name: "Auth Consistency & Immediate Revocation",
+      description:
+        "Endpoints or functions handling auth_critical fields MUST NOT be cached with a positive TTL unless an explicit, verified revocation invalidation path exists.",
+      severity: "CRITICAL",
+      category: "AUTH_CONSISTENCY",
+      origin: "CORE",
+      active: true,
+      ruleSpec: {
+        signalKind: "CACHE_WRITE",
+        requiresPredicate: "field_class",
+        forbiddenClass: "auth_critical",
+      },
+      createdAt: now,
+      falsePositiveCount: 0,
+    });
+  }
+
+  if (!existing.has("INV-07")) {
+    store.upsertInvariant({
+      id: "inv-07",
+      code: "INV-07",
+      name: "Payment Retry Idempotency",
+      description:
+        "Automatic retries around payment/charge endpoints are forbidden unless the target endpoint is verified idempotent in the System Truth Graph.",
+      severity: "HIGH",
+      category: "IDEMPOTENCY",
+      origin: "CORE",
+      active: true,
+      ruleSpec: {
+        signalKind: "AUTO_RETRY",
+        requiresPredicate: "endpoint_idempotent",
+      },
+      createdAt: now,
+      falsePositiveCount: 0,
+    });
+  }
+}
+
+export interface RepoScanSummary {
+  repoRoot: string;
+  scannedFiles: number;
+  entitiesUpserted: number;
+  factsUpserted: number;
+  codeownersFound: number;
+}
+
+const IGNORED_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  "dist",
+  "build",
+  "coverage",
+  ".turbo",
+]);
+
+function walkFiles(dir: string, out: string[] = []): string[] {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (IGNORED_DIRS.has(entry.name)) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkFiles(full, out);
+    } else {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+export function parseCodeownersFile(content: string): Array<{ pattern: string; owners: string[] }> {
+  const rules: Array<{ pattern: string; owners: string[] }> = [];
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const parts = line.split(/\s+/);
+    if (parts.length >= 2) {
+      rules.push({ pattern: parts[0], owners: parts.slice(1) });
+    }
+  }
+  return rules;
+}
+
+export function matchCodeowner(
+  filePath: string,
+  rules: Array<{ pattern: string; owners: string[] }>
+): string | undefined {
+  const normalized = filePath.replace(/\\/g, "/").replace(/^\//, "");
+  let matched: string | undefined;
+  for (const rule of rules) {
+    const pat = rule.pattern.replace(/^\//, "");
+    if (pat === "*" || normalized.startsWith(pat.replace(/\*.*$/, ""))) {
+      matched = rule.owners[0];
+    }
+  }
+  return matched;
+}
+
+/**
+ * C1 + C2 Real Repository Ingestion:
+ * Scans a real git repository for K8s/Compose YAML replicas, CODEOWNERS, and ADRs/READMEs,
+ * populating the SQLite System Truth Graph with real source-linked facts.
+ */
+export async function ingestRepository(
+  store: TruthGraphStore,
+  repoRoot: string
+): Promise<RepoScanSummary> {
+  ensureCoreInvariants(store);
+
+  const absRoot = path.resolve(repoRoot);
+  const files = walkFiles(absRoot);
+  const now = new Date().toISOString();
+  let entitiesUpserted = 0;
+  let factsUpserted = 0;
+  let codeownersFound = 0;
+
+  // 1. Parse CODEOWNERS if present
+  const codeownersCandidates = [
+    path.join(absRoot, ".github", "CODEOWNERS"),
+    path.join(absRoot, "CODEOWNERS"),
+    path.join(absRoot, "docs", "CODEOWNERS"),
+  ];
+  let defaultOwner = "@codeowners";
+  for (const coPath of codeownersCandidates) {
+    if (fs.existsSync(coPath)) {
+      const text = fs.readFileSync(coPath, "utf8");
+      const rules = parseCodeownersFile(text);
+      codeownersFound += rules.length;
+      if (rules.length > 0) {
+        defaultOwner = rules[0].owners[0];
+      }
+      store.upsertEntity({
+        id: "doc:CODEOWNERS",
+        name: "CODEOWNERS",
+        type: "document",
+        description: `Repository ownership rules (${rules.length} patterns)`,
+        ownerHandle: defaultOwner,
+        metadata: { rules },
+        createdAt: now,
+      });
+      entitiesUpserted++;
+      break;
+    }
+  }
+
+  // 2. Scan YAML files (Kubernetes Deployments / docker-compose) using Tree-sitter YAML
+  for (const fullPath of files) {
+    const rel = path.relative(absRoot, fullPath).replace(/\\/g, "/");
+    const lower = rel.toLowerCase();
+
+    if (lower.endsWith(".yaml") || lower.endsWith(".yml")) {
+      const content = fs.readFileSync(fullPath, "utf8");
+      const signals = await parseCodeSignals(content, "yaml", rel);
+      const nameMatch = content.match(/^\s*name:\s*([a-zA-Z0-9._-]+)/m);
+      const serviceName = nameMatch ? nameMatch[1] : path.basename(rel, path.extname(rel));
+      const entityId = `svc:${serviceName}`;
+
+      for (const sig of signals) {
+        if (sig.kind === "REPLICA_CONFIG") {
+          const replicas = String(sig.metadata.replicas);
+          store.upsertEntity({
+            id: entityId,
+            name: serviceName,
+            type: "service",
+            description: `Service discovered from ${rel}`,
+            ownerHandle: defaultOwner,
+            createdAt: now,
+          });
+          entitiesUpserted++;
+
+          const existing = store.resolveTruth(entityId, "service_replicas");
+          const newFactId = `fact-replicas-${serviceName}-${Date.now()}-${factsUpserted}`;
+          const newFact = {
+            id: newFactId,
+            entityId,
+            predicate: "service_replicas",
+            value: replicas,
+            status: "ACTIVE" as const,
+            confidence: 1.0,
+            sourceType: "K8S_YAML" as const,
+            sourceRef: `${rel}#L${sig.line}`,
+            sourceLabel: rel,
+            timestamp: now,
+            notes: `Extracted replicas=${replicas} via Tree-sitter YAML AST.`,
+          };
+
+          if (existing.active && existing.active.value !== replicas) {
+            store.supersedeFact(existing.active.id, newFact);
+          } else if (!existing.active) {
+            store.upsertFact(newFact);
+          }
+          factsUpserted++;
+        }
+      }
+    }
+
+    // 3. Scan ADRs / Markdown docs for grounded architectural classifications
+    if (lower.endsWith(".md") && (lower.includes("adr") || lower.endsWith("readme.md"))) {
+      const content = fs.readFileSync(fullPath, "utf8");
+      const endpointMatches = content.matchAll(
+        /(GET|POST|PUT|DELETE|PATCH)\s+(\/[a-zA-Z0-9/_:-]+)/g
+      );
+      for (const m of endpointMatches) {
+        const method = m[1];
+        const route = m[2];
+        const epId = `ep:${method}:${route}`;
+        const contextWindow = content.slice(
+          Math.max(0, (m.index ?? 0) - 200),
+          Math.min(content.length, (m.index ?? 0) + 300)
+        );
+
+        const isAuthCritical = /auth_critical|role_permissions|immediate\s+revocation|permissions/i.test(
+          contextWindow
+        );
+        const isIdempotentFalse = /not\s+idempotent|non-idempotent/i.test(contextWindow);
+        const isIdempotentTrue = /\bidempotent\b/i.test(contextWindow) && !isIdempotentFalse;
+
+        if (isAuthCritical || isIdempotentFalse || isIdempotentTrue) {
+          store.upsertEntity({
+            id: epId,
+            name: `${method} ${route}`,
+            type: "endpoint",
+            description: `Endpoint grounded from ${rel}`,
+            ownerHandle: defaultOwner,
+            createdAt: now,
+          });
+          entitiesUpserted++;
+
+          if (isAuthCritical) {
+            store.upsertFact({
+              id: `fact-doc-auth-${epId}`,
+              entityId: epId,
+              predicate: "field_class",
+              value: "auth_critical",
+              status: "ACTIVE",
+              confidence: 0.92,
+              sourceType: lower.includes("adr") ? "ADR" : "README",
+              sourceRef: rel,
+              sourceLabel: rel,
+              timestamp: now,
+              notes: `Grounded auth_critical classification from ${rel}.`,
+            });
+            factsUpserted++;
+          }
+
+          if (isIdempotentFalse || isIdempotentTrue) {
+            store.upsertFact({
+              id: `fact-doc-idemp-${epId}`,
+              entityId: epId,
+              predicate: "endpoint_idempotent",
+              value: isIdempotentTrue ? "true" : "false",
+              status: "ACTIVE",
+              confidence: 0.92,
+              sourceType: lower.includes("adr") ? "ADR" : "README",
+              sourceRef: rel,
+              sourceLabel: rel,
+              timestamp: now,
+              notes: `Grounded idempotency contract from ${rel}.`,
+            });
+            factsUpserted++;
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    repoRoot: absRoot,
+    scannedFiles: files.length,
+    entitiesUpserted,
+    factsUpserted,
+    codeownersFound,
+  };
+}

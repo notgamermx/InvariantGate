@@ -1,0 +1,23 @@
+{
+  "name": "invariantgate",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cognitive PR & System-Invariant Gatekeeper (C1-C7)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=apps/web",
+    "build": "npm run build --workspace=packages/core && npm run build --workspace=packages/cli && npm run build --workspace=packages/mcp-server && npm run build --workspace=apps/web",
+    "build:core": "npm run build --workspace=packages/core",
+    "build:cli": "npm run build --workspace=packages/cli",
+    "build:mcp": "npm run build --workspace=packages/mcp-server",
+    "cli": "npm run start --workspace=packages/cli --",
+    "mcp": "npm run start --workspace=packages/mcp-server",
+    "test": "npm run test --workspace=packages/core"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

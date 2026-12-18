@@ -1,0 +1,551 @@
+import type { AiReviewIssue, AiWalkthroughEntry } from "./aiReviewer.js";
+import { DEFAULT_IGNORE_PATTERNS, shouldIgnoreFile } from "./reviewerConfig.js";
+import type { EvaluationResult, PreMergeCheck, PullRequestInput } from "./types.js";
+
+export interface GitHubPrFile {
+  filename: string;
+  status: string;
+  raw_url: string;
+  patch?: string;
+}
+
+export interface GitHubPrMetadata {
+  number: number;
+  title: string;
+  body: string | null;
+  html_url: string;
+  user: { login: string };
+  head: { sha: string; ref: string };
+  base: { sha: string; ref: string };
+}
+
+export interface FetchedPrFile {
+  filename: string;
+  language: PullRequestInput["language"] | null;
+  content: string;
+  patch: string;
+}
+
+export function inferLanguageFromFilename(
+  filename: string
+): PullRequestInput["language"] | null {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".ts") || lower.endsWith(".tsx")) return "typescript";
+  if (lower.endsWith(".js") || lower.endsWith(".jsx") || lower.endsWith(".mjs")) return "javascript";
+  if (lower.endsWith(".java")) return "java";
+  if (lower.endsWith(".yaml") || lower.endsWith(".yml")) return "yaml";
+  return null;
+}
+
+export function inferServiceIdFromPath(filename: string, repoFullName?: string): string {
+  const normalized = filename.replace(/\\/g, "/");
+  const match = normalized.match(/^(?:services|apps|packages)\/([^/]+)\//);
+  if (match) return `svc:${match[1]}`;
+  if (repoFullName) {
+    const repoName = repoFullName.split("/")[1] ?? repoFullName;
+    return `svc:${repoName}`;
+  }
+  return "svc:repository";
+}
+
+function ghHeaders(token?: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "InvariantGate/0.1.0",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+export async function fetchGitHubPullRequest(
+  repoFullName: string,
+  prNumber: number,
+  token?: string,
+  ignorePatterns: string[] = DEFAULT_IGNORE_PATTERNS
+): Promise<{
+  pr: GitHubPrMetadata;
+  files: FetchedPrFile[];
+  ignoredFiles: string[];
+}> {
+  const headers = ghHeaders(token);
+  const prRes = await fetch(`https://api.github.com/repos/${repoFullName}/pulls/${prNumber}`, {
+    headers,
+  });
+  if (!prRes.ok) {
+    const errText = await prRes.text();
+    throw new Error(`GitHub PR fetch failed (${prRes.status}): ${errText}`);
+  }
+  const pr = (await prRes.json()) as GitHubPrMetadata;
+
+  const filesRes = await fetch(
+    `https://api.github.com/repos/${repoFullName}/pulls/${prNumber}/files?per_page=100`,
+    { headers }
+  );
+  if (!filesRes.ok) {
+    const errText = await filesRes.text();
+    throw new Error(`GitHub PR files fetch failed (${filesRes.status}): ${errText}`);
+  }
+  const rawFiles = (await filesRes.json()) as GitHubPrFile[];
+
+  const fetchedFiles: FetchedPrFile[] = [];
+  const ignoredFiles: string[] = [];
+
+  for (const f of rawFiles) {
+    if (f.status === "removed") continue;
+    if (shouldIgnoreFile(f.filename, ignorePatterns)) {
+      ignoredFiles.push(f.filename);
+      continue;
+    }
+
+    const lang = inferLanguageFromFilename(f.filename);
+    const patch = f.patch ?? "";
+
+    // Fetch full file contents for AST-supported languages so Tree-sitter parses valid syntax trees
+    let content = "";
+    if (lang) {
+      const contentRes = await fetch(
+        `https://api.github.com/repos/${repoFullName}/contents/${encodeURIComponent(f.filename)}?ref=${encodeURIComponent(pr.head.sha)}`,
+        {
+          headers: {
+            ...headers,
+            Accept: "application/vnd.github.raw+json",
+          },
+        }
+      );
+      if (contentRes.ok) {
+        content = await contentRes.text();
+      }
+    }
+
+    if (lang || patch) {
+      fetchedFiles.push({
+        filename: f.filename,
+        language: lang,
+        content,
+        patch,
+      });
+    }
+  }
+
+  return { pr, files: fetchedFiles, ignoredFiles };
+}
+
+export async function postOrUpdateGitHubComment(
+  repoFullName: string,
+  prNumber: number,
+  body: string,
+  token: string
+): Promise<{ commentUrl: string; updated: boolean }> {
+  const headers = ghHeaders(token);
+  const marker = "<!-- invariantgate-check -->";
+  const finalBody = body.includes(marker) ? body : `${marker}\n${body}`;
+
+  const listRes = await fetch(
+    `https://api.github.com/repos/${repoFullName}/issues/${prNumber}/comments?per_page=50`,
+    { headers }
+  );
+  if (listRes.ok) {
+    const comments = (await listRes.json()) as Array<{
+      id: number;
+      body?: string;
+      html_url: string;
+    }>;
+    const existing = comments.find((c) => c.body?.includes(marker));
+    if (existing) {
+      const patchRes = await fetch(
+        `https://api.github.com/repos/${repoFullName}/issues/comments/${existing.id}`,
+        {
+          method: "PATCH",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ body: finalBody }),
+        }
+      );
+      if (!patchRes.ok) {
+        throw new Error(`Failed to update GitHub comment (${patchRes.status})`);
+      }
+      const updated = (await patchRes.json()) as { html_url: string };
+      return { commentUrl: updated.html_url, updated: true };
+    }
+  }
+
+  const createRes = await fetch(
+    `https://api.github.com/repos/${repoFullName}/issues/${prNumber}/comments`,
+    {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ body: finalBody }),
+    }
+  );
+  if (!createRes.ok) {
+    const errText = await createRes.text();
+    throw new Error(`Failed to post GitHub comment (${createRes.status}): ${errText}`);
+  }
+  const created = (await createRes.json()) as { html_url: string };
+  return { commentUrl: created.html_url, updated: false };
+}
+
+/**
+ * Posts a GitHub Pull Request Review with a summary body + exact inline line comments
+ * on the changed lines of the PR.
+ */
+export async function postGitHubPullRequestReview(params: {
+  repoFullName: string;
+  prNumber: number;
+  commitSha: string;
+  summaryBody: string;
+  inlineComments: Array<{ path: string; line: number; body: string }>;
+  event?: "COMMENT" | "REQUEST_CHANGES" | "APPROVE";
+  token: string;
+}): Promise<{ reviewUrl: string; inlineCount: number }> {
+  const headers = ghHeaders(params.token);
+  const payload = {
+    commit_id: params.commitSha,
+    body: params.summaryBody,
+    event: params.event ?? "COMMENT",
+    comments: params.inlineComments.map((c) => ({
+      path: c.path,
+      line: c.line,
+      side: "RIGHT",
+      body: c.body,
+    })),
+  };
+
+  const res = await fetch(
+    `https://api.github.com/repos/${params.repoFullName}/pulls/${params.prNumber}/reviews`,
+    {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+
+  if (!res.ok) {
+    // Fallback: if a line number was outside the diff hunk, post the summary comment instead of failing
+    const errText = await res.text();
+    if (res.status === 422 && params.inlineComments.length > 0) {
+      const fallbackBody = [
+        params.summaryBody,
+        "",
+        "### Line Findings",
+        ...params.inlineComments.map((c) => `- \`${c.path}:${c.line}\` — ${c.body}`),
+      ].join("\n");
+      const posted = await postOrUpdateGitHubComment(
+        params.repoFullName,
+        params.prNumber,
+        fallbackBody,
+        params.token
+      );
+      return { reviewUrl: posted.commentUrl, inlineCount: 0 };
+    }
+    throw new Error(`GitHub PR review post failed (${res.status}): ${errText}`);
+  }
+
+  const created = (await res.json()) as { html_url: string };
+  return { reviewUrl: created.html_url, inlineCount: params.inlineComments.length };
+}
+
+export async function postGitHubReplyComment(
+  repoFullName: string,
+  prNumber: number,
+  body: string,
+  token: string
+): Promise<{ commentUrl: string }> {
+  const headers = ghHeaders(token);
+  const res = await fetch(
+    `https://api.github.com/repos/${repoFullName}/issues/${prNumber}/comments`,
+    {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ body }),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`GitHub reply comment failed (${res.status}): ${errText}`);
+  }
+  const created = (await res.json()) as { html_url: string };
+  return { commentUrl: created.html_url };
+}
+
+export function formatInlineCommentBody(issue: AiReviewIssue): string {
+  const badge =
+    issue.severity === "CRITICAL"
+      ? "🔴"
+      : issue.severity === "HIGH"
+      ? "🟠"
+      : issue.severity === "MEDIUM"
+      ? "🟡"
+      : "🔵";
+  const tag = [issue.severity, issue.category, issue.ruleId].filter(Boolean).join(" · ");
+  const parts = [`${badge} **[${tag}] ${issue.title}**`, "", issue.comment];
+  if (issue.suggestion) {
+    parts.push("", "**Suggested fix:**", issue.suggestion);
+  }
+  return parts.join("\n");
+}
+
+export function computePreMergeChecks(params: {
+  prTitle: string;
+  prBody?: string | null;
+  files: Array<{ filename: string; patch?: string }>;
+  results: EvaluationResult[];
+  aiIssues: AiReviewIssue[];
+}): PreMergeCheck[] {
+  const checks: PreMergeCheck[] = [];
+
+  // 1. System Invariants & Deterministic AST Gate
+  const invariantViolations = params.results.flatMap((r) => r.violations);
+  const openEpistemic = params.results.flatMap((r) => r.epistemicQuestions);
+  if (invariantViolations.length > 0) {
+    checks.push({
+      id: "system-invariants",
+      name: "System Invariants (C1–C4)",
+      status: "FAIL",
+      detail: `${invariantViolations.length} blocking invariant violation(s): ${invariantViolations
+        .map((v) => v.invariantCode)
+        .join(", ")}`,
+    });
+  } else if (openEpistemic.length > 0) {
+    checks.push({
+      id: "system-invariants",
+      name: "System Invariants (C6 Epistemic Gate)",
+      status: "WARN",
+      detail: `${openEpistemic.length} unknown system property awaiting CODEOWNERS verification.`,
+    });
+  } else {
+    checks.push({
+      id: "system-invariants",
+      name: "System Invariants (C1–C6)",
+      status: "PASS",
+      detail: "Zero deterministic invariant violations detected.",
+    });
+  }
+
+  // 2. Major AI Review Findings
+  const majorIssues = params.aiIssues.filter(
+    (i) => i.severity === "CRITICAL" || i.severity === "HIGH"
+  );
+  checks.push({
+    id: "ai-major-findings",
+    name: "Critical / Major Code Findings",
+    status: majorIssues.length > 0 ? "FAIL" : "PASS",
+    detail:
+      majorIssues.length > 0
+        ? `${majorIssues.length} major issue(s) require attention before merge.`
+        : "No critical or high-severity review findings.",
+  });
+
+  // 3. Test Coverage Check
+  const hasTests = params.files.some(
+    (f) =>
+      /(?:^|\/)(?:tests?|__tests__|spec)\//i.test(f.filename) ||
+      /\.(?:test|spec)\.[a-z]+$/i.test(f.filename) ||
+      (f.patch ? /#\[test\]|\bdescribe\(|\bit\(|\btest\(|\bdef test_|\bfunc Test/i.test(f.patch) : false)
+  );
+  checks.push({
+    id: "test-coverage",
+    name: "Test Coverage",
+    status: hasTests ? "PASS" : "WARN",
+    detail: hasTests
+      ? "PR includes unit/integration test changes."
+      : "No new or updated tests detected in this PR diff.",
+  });
+
+  // 4. PR Description Check
+  const bodyLen = (params.prBody ?? "").trim().length;
+  checks.push({
+    id: "pr-description",
+    name: "PR Description & Context",
+    status: bodyLen >= 20 ? "PASS" : "WARN",
+    detail:
+      bodyLen >= 20
+        ? "Pull request includes context and description."
+        : "PR description is empty or very short — add context for reviewers.",
+  });
+
+  return checks;
+}
+
+export function buildFixAllPrompt(params: {
+  prNumber: number;
+  prTitle: string;
+  results: EvaluationResult[];
+  aiIssues: AiReviewIssue[];
+}): string {
+  const lines: string[] = [
+    `Fix all review findings in PR #${params.prNumber} ("${params.prTitle}"):`,
+    "",
+  ];
+
+  let idx = 1;
+  for (const r of params.results) {
+    for (const v of r.violations) {
+      lines.push(
+        `${idx++}. [${v.severity} · ${v.invariantCode}] ${v.filePath}:${v.line} — ${v.invariantName}`,
+        `   Problem: ${v.proofSummary}`,
+        ""
+      );
+    }
+  }
+
+  for (const iss of params.aiIssues) {
+    lines.push(
+      `${idx++}. [${iss.severity}${iss.category ? ` · ${iss.category}` : ""}] ${iss.path}:${iss.line} — ${iss.title}`,
+      `   Problem: ${iss.comment}`,
+      ...(iss.suggestion ? [`   Suggested fix: ${iss.suggestion}`] : []),
+      ""
+    );
+  }
+
+  if (idx === 1) {
+    return `PR #${params.prNumber} ("${params.prTitle}") has no blocking issues to fix. Review the walkthrough and verify tests pass before merging.`;
+  }
+
+  lines.push("Apply minimal, clean fixes for each item above and re-run the test suite.");
+  return lines.join("\n");
+}
+
+export function combineEvaluationMarkdown(
+  prNumber: number,
+  prTitle: string,
+  results: EvaluationResult[],
+  aiSummary?: string,
+  aiIssues?: AiReviewIssue[],
+  aiWalkthrough?: AiWalkthroughEntry[],
+  aiHighlights?: string[],
+  preMergeChecks?: PreMergeCheck[],
+  fixAllPrompt?: string,
+  reviewMeta?: { filesReviewed: number; filesIgnored: number; chunksProcessed?: number; model?: string }
+): string {
+  const issues = aiIssues ?? [];
+  const majorIssues = issues.filter((i) => i.severity === "CRITICAL" || i.severity === "HIGH");
+  const minorIssues = issues.filter((i) => i.severity === "MEDIUM" || i.severity === "LOW");
+  const invariantViolations = results.flatMap((r) => r.violations);
+  const totalMajor = majorIssues.length + invariantViolations.length;
+  const totalMinor = minorIssues.length;
+
+  const checks = preMergeChecks ?? [];
+  const failedChecks = checks.filter((c) => c.status === "FAIL").length;
+  const warnChecks = checks.filter((c) => c.status === "WARN").length;
+
+  const hasBlock = results.some((r) => r.verdict === "BLOCK") || majorIssues.length > 0;
+  const hasUnknown = results.some((r) => r.verdict === "NEEDS_OWNER_VERIFICATION");
+  const overall = hasBlock
+    ? "🚫 **CHANGES REQUESTED** — Critical Invariant or Code Review Issue"
+    : hasUnknown
+    ? "⚠️ **PAUSED (NEEDS OWNER VERIFICATION)** — Epistemic Confidence Gate (C6)"
+    : "✅ **APPROVED** — All Checked Files Satisfy System Invariants";
+
+  const lines = [
+    "<!-- invariantgate-check -->",
+    `## Review comments — PR #${prNumber}: ${prTitle}`,
+    overall,
+    "",
+  ];
+
+  // CodeRabbit-style Inline Comments collapsible groups
+  lines.push("**Inline Comments**", "");
+  lines.push(
+    `<details>`,
+    `<summary>🟠 <strong>Major</strong> · ${totalMajor}</summary>`,
+    ""
+  );
+  if (totalMajor === 0) {
+    lines.push("_No major issues found._");
+  } else {
+    for (const v of invariantViolations) {
+      lines.push(`- **[\`${v.invariantCode}\`] \`${v.filePath}:${v.line}\` — ${v.invariantName}**: ${v.proofSummary}`);
+    }
+    for (const iss of majorIssues) {
+      lines.push(`- **[\`${iss.severity}\`] \`${iss.path}:${iss.line}\` — ${iss.title}**: ${iss.comment}`);
+    }
+  }
+  lines.push("", `</details>`, "");
+
+  lines.push(
+    `<details>`,
+    `<summary>🟡 <strong>Minor</strong> · ${totalMinor}</summary>`,
+    ""
+  );
+  if (totalMinor === 0) {
+    lines.push("_No minor issues found._");
+  } else {
+    for (const iss of minorIssues) {
+      lines.push(`- **[\`${iss.severity}\`] \`${iss.path}:${iss.line}\` — ${iss.title}**: ${iss.comment}`);
+    }
+  }
+  lines.push("", `</details>`, "");
+
+  // Pre-merge checks collapsible block
+  if (checks.length > 0) {
+    const badge =
+      failedChecks > 0
+        ? `❌ ${failedChecks}`
+        : warnChecks > 0
+        ? `⚠️ ${warnChecks}`
+        : `✅ ${checks.length}`;
+    lines.push(`<details>`, `<summary><strong>Pre-merge checks:</strong> ${badge}</summary>`, "");
+    for (const c of checks) {
+      const icon = c.status === "PASS" ? "✅" : c.status === "FAIL" ? "❌" : "⚠️";
+      lines.push(`- ${icon} **${c.name}**: ${c.detail}`);
+    }
+    lines.push("", `</details>`, "");
+  }
+
+  // Prompt to fix all issues collapsible block
+  if (fixAllPrompt) {
+    lines.push(
+      `<details>`,
+      `<summary>🤖 <strong>Prompt to fix all issues</strong></summary>`,
+      "",
+      "```text",
+      fixAllPrompt,
+      "```",
+      "",
+      `</details>`,
+      ""
+    );
+  }
+
+  if (aiSummary) {
+    lines.push("### Walkthrough", aiSummary, "");
+  }
+
+  if (aiWalkthrough && aiWalkthrough.length > 0) {
+    lines.push("### Changes", "| File | Summary |", "| :--- | :--- |");
+    for (const w of aiWalkthrough) {
+      lines.push(`| \`${w.file}\` | ${w.summary.replace(/\|/g, "\\|")} |`);
+    }
+    lines.push("");
+  }
+
+  if (aiHighlights && aiHighlights.length > 0) {
+    lines.push("### Key Highlights");
+    for (const h of aiHighlights) {
+      lines.push(`- ${h}`);
+    }
+    lines.push("");
+  }
+
+  // Review info collapsible block
+  if (reviewMeta) {
+    lines.push(
+      `<details>`,
+      `<summary>ℹ️ <strong>Review info</strong></summary>`,
+      "",
+      `- **Model:** \`${reviewMeta.model ?? "Tree-sitter AST only"}\``,
+      `- **Files reviewed:** ${reviewMeta.filesReviewed}`,
+      `- **Files ignored (.reviewer.yml):** ${reviewMeta.filesIgnored}`,
+      ...(reviewMeta.chunksProcessed ? [`- **Diff chunks processed:** ${reviewMeta.chunksProcessed}`] : []),
+      "",
+      `</details>`,
+      ""
+    );
+  }
+
+  lines.push("_Tip: Reply `@invariantgate explain this` on this PR for follow-up explanations._");
+  return lines.join("\n");
+}

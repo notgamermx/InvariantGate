@@ -1,0 +1,11 @@
+node_modules/
+.react-router/
+.next/
+build/
+dist/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+.env
+.env.local
+*.log

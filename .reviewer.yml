@@ -1,0 +1,36 @@
+# InvariantGate Repository Configuration (.reviewer.yml)
+# Works with any OpenAI-compatible provider (OpenAI, OpenRouter, Groq, Together, Ollama, LM Studio)
+
+ai:
+  # Override via AI_BASE_URL / AI_MODEL env vars or GitHub Secrets
+  base_url: https://api.openai.com/v1
+  model: gpt-4o-mini
+  max_chunk_chars: 12000
+
+# Version 2: Files ignored during PR diff review
+ignore:
+  - package-lock.json
+  - pnpm-lock.yaml
+  - yarn.lock
+  - "*.lock"
+  - dist/**
+  - .next/**
+  - "*.min.js"
+  - "*.generated.*"
+
+# Version 2: Team style & safety rules
+custom_rules:
+  - "Never leave debug console.log statements in production handlers"
+  - "Never interpolate untrusted user input directly into SQL queries"
+
+# Version 3 (InvariantGate): System-wide architectural invariants
+system_invariants:
+  - id: INV-02
+    severity: CRITICAL
+    rule: "Multi-replica services (replicas > 1) must never use process-local or JVM-local locks (synchronized, ReentrantLock, in-memory Mutex)."
+  - id: INV-04
+    severity: CRITICAL
+    rule: "Auth-critical endpoints serving live permissions must never be cached with a positive TTL without an explicit revocation invalidation path."
+  - id: INV-07
+    severity: HIGH
+    rule: "Never add automatic retries to payment or billing endpoints unless server-side Idempotency-Key deduplication is verified."
