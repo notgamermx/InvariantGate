@@ -1,7 +1,15 @@
-import { type RouteConfig, index, route } from "@react-router/dev/routes";
+import { type RouteConfig, index, layout, route } from "@react-router/dev/routes";
 
 export default [
-  index("routes/home.tsx"),
+  layout("routes/_app.tsx", [
+    index("routes/_app._index.tsx"),
+    route("triage", "routes/_app.triage.tsx"),
+    route("verify", "routes/_app.verify.tsx"),
+    route("secure", "routes/_app.secure.tsx"),
+    route("automations", "routes/_app.automations.tsx"),
+    route("mcp", "routes/_app.mcp.tsx"),
+    route("settings", "routes/_app.settings.tsx"),
+  ]),
   route("login", "routes/login.tsx"),
   route("auth/callback", "routes/auth.callback.ts"),
   route("auth/logout", "routes/auth.logout.ts"),
