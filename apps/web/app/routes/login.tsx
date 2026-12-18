@@ -97,16 +97,11 @@ export default function LoginRoute() {
     <div className="min-h-screen bg-[#0B0B0D] text-[#F4F4F5] flex flex-col items-center justify-center p-6">
       <div className="cr-dot-card w-full max-w-[440px] rounded-2xl border border-[#26262C] p-8 space-y-6 shadow-2xl shadow-black/50">
         <div className="flex flex-col items-center text-center space-y-2.5">
-          <div className="h-11 w-11 rounded-xl bg-[#202027] border border-[#2F2F38] flex items-center justify-center">
-            <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-              <path
-                d="M4 13V5M9 13V8M14 13V5"
-                stroke="#F97316"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-              />
-            </svg>
-          </div>
+          <img
+            src="/logo.jpg"
+            alt="InvariantGate"
+            className="h-14 w-14 rounded-xl object-cover border border-[#2F2F38] bg-white shadow-md"
+          />
           <h1 className="text-base font-semibold text-white">Sign in to InvariantGate</h1>
           <p className="text-xs text-[#9A9AA3] leading-relaxed max-w-sm">
             Connect with GitHub via Supabase Auth to check private repositories, post inline PR

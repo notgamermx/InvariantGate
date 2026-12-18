@@ -536,11 +536,11 @@ export default function HomeRoute() {
         <div className="space-y-3">
           <div className="flex items-center justify-between px-1.5 h-8">
             <div className="flex items-center gap-2 min-w-0">
-              <div className="h-6 w-6 rounded-md bg-[#1B1B20] border border-[#2B2B32] flex items-center justify-center shrink-0">
-                <svg width="13" height="13" viewBox="0 0 18 18" fill="none">
-                  <path d="M4 13V5M9 13V8M14 13V5" stroke="#F97316" strokeWidth="1.8" strokeLinecap="round" />
-                </svg>
-              </div>
+              <img
+                src="/logo.jpg"
+                alt="InvariantGate"
+                className="h-6 w-6 rounded-md object-cover border border-[#2B2B32] shrink-0 bg-white"
+              />
               {!sidebarCollapsed && (
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-[13px] font-medium text-[#F4F4F5] truncate">
@@ -685,19 +685,6 @@ export default function HomeRoute() {
                   </span>
                 </Link>
               )}
-            </div>
-          )}
-
-          {!sidebarCollapsed && (
-            <div className="flex items-center justify-between px-2.5 pt-2 text-[11px] text-[#6E6E77]">
-              <span className="font-mono truncate">Workers · D1</span>
-              <button
-                onClick={handleClearDb}
-                className="text-[#6E6E77] hover:text-[#E5484D] transition"
-                title="Clear stored evaluations"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
             </div>
           )}
         </div>

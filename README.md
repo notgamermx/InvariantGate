@@ -1,3 +1,7 @@
+<p align="center">
+  <img src=".github/logo.jpg" alt="InvariantGate PR Checker" width="180" />
+</p>
+
 # InvariantGate
 
 **Cognitive PR & System-Invariant Gatekeeper** — catches architecture-breaking pull requests that compile, pass local unit tests, and look spotless in a diff, yet violate system-wide production rules.
