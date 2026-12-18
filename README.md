@@ -6,7 +6,7 @@
 
 **Cognitive PR & System-Invariant Gatekeeper** — catches architecture-breaking pull requests that compile, pass local unit tests, and look spotless in a diff, yet violate system-wide production rules.
 
-[![Live App](https://img.shields.io/badge/Live-Cloudflare_Workers-F97316?style=flat-square&logo=cloudflare&logoColor=white)](https://invariantgate.freefiredond.workers.dev)
+[![Live App](https://img.shields.io/badge/Live-Cloudflare_Workers-F97316?style=flat-square&logo=cloudflare&logoColor=white)](https://invariantgate.notgamermx.workers.dev)
 [![License: MIT](https://img.shields.io/badge/License-MIT-222222?style=flat-square)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24+-30A46C?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
 [![React Router v7](https://img.shields.io/badge/React_Router-v7-111111?style=flat-square&logo=reactrouter&logoColor=white)](https://reactrouter.com)
@@ -37,7 +37,7 @@ AI coding assistants and fast-moving teams now open PRs faster than humans can r
 
 ## Live Deployment
 
-- **Web App**: https://invariantgate.freefiredond.workers.dev
+- **Web App**: https://invariantgate.notgamermx.workers.dev
 - **Auth**: GitHub OAuth via Supabase Auth (sign in to pick your public/private repositories and PRs directly—no manual PAT entry needed)
 - **Bot Protection**: Cloudflare Turnstile with fail-closed server-side Siteverify (`github_login` & `check_pr`)
 - **Edge Stack**: React Router v7 (SSR) + Cloudflare Workers + Cloudflare D1 + Supabase Postgres

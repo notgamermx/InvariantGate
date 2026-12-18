@@ -11,7 +11,7 @@
     }
   },
   "vars": {
-    "TURNSTILE_HOSTNAMES": "invariantgate.freefiredond.workers.dev"
+    "TURNSTILE_HOSTNAMES": "invariantgate.notgamermx.workers.dev"
   },
   "d1_databases": [
     {
