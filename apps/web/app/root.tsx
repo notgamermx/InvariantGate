@@ -3,8 +3,8 @@ import type { LinksFunction } from "react-router";
 import stylesheet from "./app.css?url";
 
 export const links: LinksFunction = () => [
-  { rel: "icon", type: "image/jpeg", href: "/logo.jpg" },
-  { rel: "apple-touch-icon", href: "/logo.jpg" },
+  { rel: "icon", type: "image/jpeg", href: "/logo.jpg?v=2" },
+  { rel: "apple-touch-icon", href: "/logo.jpg?v=2" },
   { rel: "stylesheet", href: stylesheet },
   { rel: "preconnect", href: "https://fonts.googleapis.com" },
   { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },

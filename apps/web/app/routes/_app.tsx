@@ -368,7 +368,7 @@ export default function AppLayout() {
           <div className="flex items-center justify-between px-1.5 h-8">
             <Link to="/" className="flex items-center gap-2 min-w-0">
               <img
-                src="/logo.jpg"
+                src="/logo.jpg?v=2"
                 alt="InvariantGate"
                 className="h-6 w-6 rounded-md object-cover border border-[#2B2B32] shrink-0 bg-[#0B0B0D]"
               />

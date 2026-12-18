@@ -98,7 +98,7 @@ export default function LoginRoute() {
       <div className="cr-dot-card w-full max-w-[440px] rounded-2xl border border-[#26262C] p-8 space-y-6 shadow-2xl shadow-black/50">
         <div className="flex flex-col items-center text-center space-y-2.5">
           <img
-            src="/logo.jpg"
+            src="/logo.jpg?v=2"
             alt="InvariantGate"
             className="h-14 w-14 rounded-xl object-cover border border-[#2F2F38] bg-[#0B0B0D] shadow-md"
           />
