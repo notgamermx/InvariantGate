@@ -18,6 +18,7 @@ import type {
 } from "@invariantgate/core/edge";
 import {
   Activity,
+  BarChart3,
   Bot,
   FolderSearch,
   GitPullRequest,
@@ -157,6 +158,7 @@ const ROUTE_HEADERS: Record<
   "/verify": { label: "System Truth Graph", icon: Activity },
   "/secure": { label: "Rules & .reviewer.yml Studio", icon: Shield },
   "/automations": { label: "PR Automations", icon: Zap },
+  "/analytics": { label: "Analytics", icon: BarChart3 },
   "/mcp": { label: "MCP Agent Console", icon: Terminal },
   "/settings": { label: "AI Provider Settings", icon: SlidersHorizontal },
 };
@@ -309,6 +311,7 @@ export default function AppLayout() {
     { label: "Open System Truth Graph (Verify)", action: () => navigate("/verify") },
     { label: "Edit Invariants & .reviewer.yml (Secure)", action: () => navigate("/secure") },
     { label: "Open PR Automations", action: () => navigate("/automations") },
+    { label: "Open Analytics", action: () => navigate("/analytics") },
     { label: "Open MCP Agent Console", action: () => navigate("/mcp") },
     { label: "Configure & test AI Provider (Settings)", action: () => navigate("/settings") },
     { label: "Scan repository truth", action: () => void handleScanLocalRepo() },
@@ -440,6 +443,26 @@ export default function AppLayout() {
           </nav>
 
           <div className="border-t border-[#1E1E22] pt-3 space-y-0.5">
+            <NavLink
+              to="/analytics"
+              title="Analytics"
+              className={({ isActive }) =>
+                `w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] transition ${
+                  isActive
+                    ? "bg-[#1C1C21] text-white font-medium"
+                    : "text-[#A1A1AA] hover:text-white hover:bg-[#151519]"
+                }`
+              }
+            >
+              {({ isActive }) => (
+                <>
+                  <BarChart3
+                    className={`h-4 w-4 shrink-0 ${isActive ? "text-white" : "text-[#7E7E87]"}`}
+                  />
+                  {!sidebarCollapsed && <span>Analytics</span>}
+                </>
+              )}
+            </NavLink>
             <button
               onClick={handleScanLocalRepo}
               disabled={scanning}

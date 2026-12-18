@@ -7,6 +7,7 @@ export default [
     route("verify", "routes/_app.verify.tsx"),
     route("secure", "routes/_app.secure.tsx"),
     route("automations", "routes/_app.automations.tsx"),
+    route("analytics", "routes/_app.analytics.tsx"),
     route("mcp", "routes/_app.mcp.tsx"),
     route("settings", "routes/_app.settings.tsx"),
   ]),

@@ -279,11 +279,43 @@ export function formatInlineCommentBody(issue: AiReviewIssue): string {
       : issue.severity === "MEDIUM"
       ? "🟡"
       : "🔵";
-  const tag = [issue.severity, issue.category, issue.ruleId].filter(Boolean).join(" · ");
-  const parts = [`${badge} **[${tag}] ${issue.title}**`, "", issue.comment];
+  const levelLabel =
+    issue.severity === "CRITICAL"
+      ? "Critical"
+      : issue.severity === "HIGH"
+      ? "Major"
+      : issue.severity === "MEDIUM"
+      ? "Minor"
+      : "Info";
+  const tag = [levelLabel, issue.category, issue.ruleId].filter(Boolean).join(" · ");
+  const fixPrompt = [
+    `Fix this issue in \`${issue.path}\` around line ${issue.line}:`,
+    `Problem: ${issue.title} — ${issue.comment}`,
+    ...(issue.suggestion ? [`Suggested approach: ${issue.suggestion}`] : []),
+    "Keep changes minimal and preserve existing tests.",
+  ].join("\n");
+
+  const parts = [
+    `${badge} **${tag}**`,
+    "",
+    `**${issue.title}**`,
+    "",
+    issue.comment,
+  ];
   if (issue.suggestion) {
     parts.push("", "**Suggested fix:**", issue.suggestion);
   }
+  parts.push(
+    "",
+    "<details>",
+    "<summary>🤖 Prompt to fix issue</summary>",
+    "",
+    "```text",
+    fixPrompt,
+    "```",
+    "",
+    "</details>"
+  );
   return parts.join("\n");
 }
 
@@ -478,6 +510,18 @@ export function combineEvaluationMarkdown(
     }
   }
   lines.push("", `</details>`, "");
+
+  const mergeRisk =
+    totalMajor > 0 ? "🔴 **High**" : totalMinor > 0 || hasUnknown ? "🟠 **Medium**" : "🟢 **Low**";
+  const archRisk =
+    invariantViolations.length > 0
+      ? "🔴 **High** (deterministic invariant violation)"
+      : hasUnknown
+      ? "🟠 **Medium** (unverified system assumption)"
+      : "🟢 **Low**";
+
+  lines.push(`- **Merge Risk:** ${mergeRisk}`);
+  lines.push(`- **Architecture Risk:** ${archRisk}`, "");
 
   // Pre-merge checks collapsible block
   if (checks.length > 0) {

@@ -11,3 +11,5 @@ data/*.db-shm
 .env
 .env.local
 *.log
+*.mp4
+

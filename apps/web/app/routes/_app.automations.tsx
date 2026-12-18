@@ -7,8 +7,15 @@ import { useAppLayout } from "./_app";
 export const meta: MetaFunction = () => [{ title: "Automations — InvariantGate" }];
 
 export default function AutomationsRoute() {
-  const { workflowExists, reviewerConfigExists, scanning, handleScanLocalRepo, workflowYaml } =
-    useAppLayout();
+  const {
+    workflowExists,
+    reviewerConfigExists,
+    scanning,
+    evaluations,
+    setSelectedEvalId,
+    handleScanLocalRepo,
+    workflowYaml,
+  } = useAppLayout();
   const navigate = useNavigate();
 
   return (
@@ -16,8 +23,13 @@ export default function AutomationsRoute() {
       workflowExists={workflowExists}
       reviewerConfigExists={reviewerConfigExists}
       scanning={scanning}
+      evaluations={evaluations}
       onScanRepo={handleScanLocalRepo}
       onOpenCheckPr={() => navigate("/?tab=check")}
+      onInspectEvaluation={(id) => {
+        setSelectedEvalId(id);
+        navigate("/");
+      }}
       workflowYaml={workflowYaml}
     />
   );
