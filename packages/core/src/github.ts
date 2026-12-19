@@ -358,6 +358,7 @@ export function computePreMergeChecks(params: {
   files: Array<{ filename: string; patch?: string }>;
   results: EvaluationResult[];
   aiIssues: AiReviewIssue[];
+  aiRan?: boolean;
 }): PreMergeCheck[] {
   const checks: PreMergeCheck[] = [];
 
@@ -389,7 +390,18 @@ export function computePreMergeChecks(params: {
     });
   }
 
-  // 2. Major AI Review Findings
+  // 2. AI Deep Code Review Status
+  if (params.aiRan === false) {
+    checks.push({
+      id: "ai-review-status",
+      name: "AI Deep Code Review",
+      status: "WARN",
+      detail:
+        "Skipped — no AI API key configured. Only deterministic static/invariant checks ran. Configure a key in Settings for full AI review.",
+    });
+  }
+
+  // 3. Major AI Review Findings
   const majorIssues = params.aiIssues.filter(
     (i) => i.severity === "CRITICAL" || i.severity === "HIGH"
   );
@@ -506,10 +518,11 @@ export function combineEvaluationMarkdown(
     : deterministicUnknown
     ? "NEEDS_OWNER_VERIFICATION (C6 epistemic escalation)"
     : "APPROVE (zero deterministic violations)";
-  const aiLabel =
-    issues.length === 0
-      ? "0 advisory findings"
-      : `${majorIssues.length} major, ${minorIssues.length} minor advisory finding(s) (non-proof)`;
+  const aiLabel = !reviewMeta?.model
+    ? "⚠️ Skipped (no AI API key configured — only deterministic checks ran)"
+    : issues.length === 0
+    ? "0 advisory findings"
+    : `${majorIssues.length} major, ${minorIssues.length} minor advisory finding(s) (non-proof)`;
   const overall = deterministicBlock
     ? "🚫 **CHANGES REQUESTED** — Proven Deterministic Invariant Violation"
     : deterministicUnknown

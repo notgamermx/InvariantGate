@@ -89,7 +89,9 @@ export type SignalKind =
   | "AUTO_RETRY"
   | "REPLICA_CONFIG"
   | "FIELD_CLASSIFICATION"
-  | "SAFE_OPTIMIZATION";
+  | "SAFE_OPTIMIZATION"
+  | "SQL_INJECTION"
+  | "MISSING_AUTHZ";
 
 export interface ResolvedTruth {
   active?: Fact;

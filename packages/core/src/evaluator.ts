@@ -863,6 +863,59 @@ export async function evaluatePullRequestWithAdapter(
     }
   }
 
+  // 4. Evaluate SQL_INJECTION against SEC-SQLI
+  for (const sig of astSignals.filter((s) => s.kind === "SQL_INJECTION")) {
+    const proofSummary = `${sig.symbol}() constructs a SQL query via string concatenation/interpolation (${sig.filePath}:${sig.line}) → violates SEC-SQLI`;
+    violations.push({
+      invariantCode: "SEC-SQLI",
+      invariantName: "SQL Injection via Dynamic Query Construction",
+      severity: "CRITICAL",
+      filePath: sig.filePath,
+      line: sig.line,
+      symbol: sig.symbol,
+      message: "Dynamic SQL string concatenation or interpolation risks SQL injection.",
+      proofSummary,
+    });
+    proofChain.push({
+      anchor: "C3",
+      title: "Deterministic Violation: SEC-SQLI (SQL Injection)",
+      detail: proofSummary,
+      evidenceRef: `${sig.filePath}#L${sig.line}`,
+      status: "VIOLATION",
+    });
+    fixPlan.push(
+      `Replace concatenated SQL in \`${sig.symbol}()\` (${sig.filePath}:${sig.line}) with parameterized queries / bound placeholders.`
+    );
+  }
+
+  // 5. Evaluate MISSING_AUTHZ against SEC-AUTHZ
+  for (const sig of astSignals.filter((s) => s.kind === "MISSING_AUTHZ")) {
+    const reason = String(
+      sig.metadata.reason ?? `Missing authorization check in \`${sig.symbol}()\`.`
+    );
+    const proofSummary = `${reason} → violates SEC-AUTHZ (Object-Level Access Control)`;
+    violations.push({
+      invariantCode: "SEC-AUTHZ",
+      invariantName: "Missing Authorization / Access Control",
+      severity: "HIGH",
+      filePath: sig.filePath,
+      line: sig.line,
+      symbol: sig.symbol,
+      message: reason,
+      proofSummary,
+    });
+    proofChain.push({
+      anchor: "C3",
+      title: "Deterministic Violation: SEC-AUTHZ (Missing Authorization)",
+      detail: proofSummary,
+      evidenceRef: `${sig.filePath}#L${sig.line}`,
+      status: "VIOLATION",
+    });
+    fixPlan.push(
+      `Enforce explicit ownership or role authorization using the caller identity in \`${sig.symbol}()\` (${sig.filePath}:${sig.line}).`
+    );
+  }
+
   let verdict: GateVerdict = "APPROVE";
   if (violations.length > 0) {
     verdict = "BLOCK";

@@ -183,6 +183,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
       files,
       results,
       aiIssues,
+      aiRan,
     });
     const fixAllPrompt = buildFixAllPrompt({
       prNumber: pr.number,

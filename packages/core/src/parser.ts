@@ -1,7 +1,7 @@
 import path from "node:path";
 import { createRequire } from "node:module";
 import Parser from "web-tree-sitter";
-import { extractTtlInfo } from "./edgeParser.js";
+import { detectStructuralSignals, extractTtlInfo } from "./edgeParser.js";
 import type { ExtractedSignal } from "./types.js";
 
 const require = createRequire(import.meta.url);
@@ -116,8 +116,8 @@ export async function parseCodeSignals(
         const fnText = fnNode?.text ?? "";
         const argsText = argsNode?.text ?? "";
 
-        // 1. Detect Redis / Cache writes: redis.setex(key, ttl, payload) or cache.set(...)
-        if (/(redis|cache)\.(setex|set|psetex)\b/i.test(fnText)) {
+        // 1. Detect Redis / Cache writes: redis.setex(key, ttl, payload) or customCache.set(...)
+        if (/(?:^|[a-zA-Z0-9_$]*)(?:redis|cache|memo|store)\.(?:setex|set|psetex|put)\b/i.test(fnText)) {
           const enclosing = findEnclosingFunctionName(node);
           const ttlInfo = extractTtlInfo(argsText, `${enclosing.bodyText}\n${code}`, fnText);
           const keyMentionsPublicProfile = /public_profile/i.test(enclosing.bodyText);
@@ -290,6 +290,18 @@ export async function parseCodeSignals(
 
   tree.delete();
   parser.delete();
+
+  // Supplement Tree-sitter AST with shared structural/security detectors (Map locks, retry loops, SQLi, missing authz)
+  const structural = detectStructuralSignals(code, language, filePath, "edge-heuristic", seq);
+  const seen = new Set(signals.map((s) => `${s.kind}:${s.line}`));
+  for (const s of structural) {
+    const key = `${s.kind}:${s.line}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      signals.push(s);
+    }
+  }
+
   return signals;
 }
 

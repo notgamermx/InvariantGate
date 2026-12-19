@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Link } from "react-router";
 import type { EvaluationResult } from "@invariantgate/core";
 import {
   AlertTriangle,
@@ -21,20 +22,21 @@ export default function ReviewSummaryCard({
   evaluation,
   fallbackModel,
 }: ReviewSummaryCardProps) {
-  const [openMajor, setOpenMajor] = useState(false);
-  const [openMinor, setOpenMinor] = useState(false);
-  const [openPreMerge, setOpenPreMerge] = useState(false);
-  const [openFixPrompt, setOpenFixPrompt] = useState(false);
-  const [openReviewInfo, setOpenReviewInfo] = useState(false);
-  const [copiedPrompt, setCopiedPrompt] = useState(false);
-  const [copiedIssueIdx, setCopiedIssueIdx] = useState<string | null>(null);
-
   const aiIssues = evaluation.aiIssues ?? [];
   const majorIssues = aiIssues.filter((i) => i.severity === "CRITICAL" || i.severity === "HIGH");
   const minorIssues = aiIssues.filter((i) => i.severity === "MEDIUM" || i.severity === "LOW");
   const violations = evaluation.violations ?? [];
   const totalMajor = majorIssues.length + violations.length;
   const totalMinor = minorIssues.length;
+
+  const [openMajor, setOpenMajor] = useState(totalMajor > 0);
+  const [openMinor, setOpenMinor] = useState(false);
+  const [openPreMerge, setOpenPreMerge] = useState(false);
+  const [openFixPrompt, setOpenFixPrompt] = useState(false);
+  const [openReviewInfo, setOpenReviewInfo] = useState(false);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [copiedIssueIdx, setCopiedIssueIdx] = useState<string | null>(null);
+  const aiSkipped = !evaluation.aiModel && !evaluation.reviewMeta?.model;
 
   const preMergeChecks = evaluation.preMergeChecks ?? [];
   const failedChecks = preMergeChecks.filter((c) => c.status === "FAIL").length;
@@ -84,6 +86,25 @@ export default function ReviewSummaryCard({
           {evaluation.aiModel || fallbackModel || "Tree-sitter AST"}
         </span>
       </div>
+
+      {/* Missing AI API Key Warning */}
+      {aiSkipped && (
+        <div className="px-4 py-2.5 bg-[#F5A524]/10 text-[11.5px] text-[#F8C568] flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="h-3.5 w-3.5 text-[#F5A524] shrink-0 mt-0.5" />
+            <span>
+              <strong>AI Review Skipped:</strong> No AI API key is configured. Only deterministic
+              static/invariant checks ran on this PR.
+            </span>
+          </div>
+          <Link
+            to="/settings"
+            className="underline text-white whitespace-nowrap shrink-0 hover:text-[#F97316]"
+          >
+            Add key →
+          </Link>
+        </div>
+      )}
 
       {/* Inline Comments (Major / Minor) + Pre-merge checks */}
       <div className="p-4 space-y-2.5 text-xs">

@@ -186,7 +186,7 @@ export default function ReviewIndexRoute() {
         summaryParts.push(`GitHub post failed: ${data.postError}`);
       }
       setNotice({
-        kind: data.aiError || data.postError ? "error" : "info",
+        kind: data.aiError || data.postError || !data.aiRan ? "error" : "info",
         text: summaryParts.join(" · "),
       });
     } finally {
@@ -451,6 +451,21 @@ export default function ReviewIndexRoute() {
                     resetSignal={turnstileResetSignal}
                     onToken={setTurnstileToken}
                   />
+                </div>
+              )}
+
+              {!aiApiKey.trim() && (
+                <div className="p-2.5 rounded-lg border border-[#F5A524]/35 bg-[#F5A524]/10 text-[11.5px] text-[#F8C568] flex items-start justify-between gap-2">
+                  <span>
+                    <strong>AI Review is OFF:</strong> No API key is configured. Only deterministic
+                    invariant &amp; static security checks will run.
+                  </span>
+                  <Link
+                    to="/settings"
+                    className="underline text-white whitespace-nowrap shrink-0 hover:text-[#F97316]"
+                  >
+                    Add key →
+                  </Link>
                 </div>
               )}
 

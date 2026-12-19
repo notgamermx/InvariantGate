@@ -119,6 +119,34 @@ export class D1TruthGraphStore {
         createdAt: now,
         falsePositiveCount: 0,
       },
+      {
+        id: "core::sec-sqli",
+        code: "SEC-SQLI",
+        name: "SQL Injection via Dynamic Query Construction",
+        description:
+          "Database queries MUST use parameterized placeholders instead of string concatenation or template interpolation.",
+        severity: "CRITICAL",
+        category: "CUSTOM",
+        origin: "CORE",
+        active: true,
+        ruleSpec: { signalKind: "SQL_INJECTION" },
+        createdAt: now,
+        falsePositiveCount: 0,
+      },
+      {
+        id: "core::sec-authz",
+        code: "SEC-AUTHZ",
+        name: "Missing Authorization / Access Control",
+        description:
+          "Functions accessing or mutating sensitive resources with a user/actor parameter MUST enforce ownership or role checks.",
+        severity: "HIGH",
+        category: "AUTH_CONSISTENCY",
+        origin: "CORE",
+        active: true,
+        ruleSpec: { signalKind: "MISSING_AUTHZ" },
+        createdAt: now,
+        falsePositiveCount: 0,
+      },
     ];
 
     await this.db.batch(

@@ -501,4 +501,137 @@ export async function cacheCatalog(sku: string, item: object) {
     assert.equal(clean.includes("<script"), false);
     assert.ok(clean.includes("`@everyone`"));
   });
+
+  it("catches all 5 real-world bugs from PR #1 fixture on both tree-sitter and edge-heuristic", async () => {
+    const pr1Fixture = `type User = { id: string; role: string };
+type Invoice = { id: string; ownerId: string; amountCents: number };
+type PaymentResult = { transactionId: string };
+
+const accountLocks = new Map<string, boolean>();
+
+export async function transferBalance(
+  accountId: string,
+  amountCents: number,
+  debit: (amount: number) => Promise<void>,
+): Promise<void> {
+  if (accountLocks.get(accountId)) {
+    throw new Error("Account is busy");
+  }
+
+  accountLocks.set(accountId, true);
+  try {
+    await debit(amountCents);
+  } finally {
+    accountLocks.delete(accountId);
+  }
+}
+
+const permissionCache = new Map<string, { value: string[]; expiresAt: number }>();
+
+export async function getLivePermissions(user: User): Promise<string[]> {
+  const cached = permissionCache.get(user.id);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+
+  const permissions = user.role === "admin" ? ["read", "write", "delete"] : ["read"];
+  permissionCache.set(user.id, {
+    value: permissions,
+    expiresAt: Date.now() + 5 * 60 * 1000,
+  });
+  return permissions;
+}
+
+export async function createInvoicePayment(
+  invoice: Invoice,
+  currentUser: User,
+): Promise<PaymentResult> {
+  const rows = await database.query<Invoice>(
+    "SELECT * FROM invoices WHERE id = '" + invoice.id + "'",
+  );
+  const selectedInvoice = rows[0] ?? invoice;
+
+  if (selectedInvoice.amountCents <= 0) {
+    throw new Error("Invalid amount");
+  }
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await paymentGateway.charge(selectedInvoice.amountCents);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw lastError;
+}
+
+export async function readInvoice(
+  invoiceId: string,
+  _currentUser: User,
+  load: (id: string) => Promise<Invoice>,
+): Promise<Invoice> {
+  return load(invoiceId);
+}`;
+
+    for (const [label, parser] of [
+      ["tree-sitter", parseCodeSignals],
+      ["edge-heuristic", parseCodeSignalsEdge],
+    ] as const) {
+      const store = new TruthGraphStore(":memory:");
+      ensureCoreInvariants(store);
+
+      const res = await evaluatePullRequestWithAdapter(store, parser, {
+        prNumber: 1,
+        title: "[TEST ONLY] Add intentional bug fixtures for InvariantGate",
+        author: "@notgamermx",
+        description: "Regression fixture",
+        serviceId: "svc:InvariantGate",
+        filePath: "test-fixtures/intentional-bugs.ts",
+        language: "typescript",
+        diffCode: pr1Fixture,
+      });
+
+      assert.equal(res.verdict, "BLOCK", `${label} must BLOCK PR #1 fixture`);
+      assert.equal(res.deterministicVerdict, "BLOCK", `${label} deterministicVerdict`);
+      assert.ok(
+        res.signals.some((s) => s.kind === "LOCAL_LOCK" && s.symbol === "transferBalance"),
+        `${label} should detect Map-based LOCAL_LOCK in transferBalance`
+      );
+      const cacheSig = res.signals.find(
+        (s) => s.kind === "CACHE_WRITE" && s.symbol === "getLivePermissions"
+      );
+      assert.ok(cacheSig, `${label} should detect permissionCache CACHE_WRITE`);
+      assert.equal(cacheSig.metadata.ttlSeconds, 300, `${label} should parse 5 * 60 * 1000 ms -> 300s`);
+      assert.equal(cacheSig.metadata.cachesAuthFields, true, `${label} should detect auth fields`);
+      const retrySig = res.signals.find(
+        (s) => s.kind === "AUTO_RETRY" && s.symbol === "createInvoicePayment"
+      );
+      assert.ok(retrySig, `${label} should detect manual retry loop AUTO_RETRY`);
+      assert.equal(retrySig.metadata.maxRetries, 3, `${label} should extract maxRetries=3`);
+      assert.ok(
+        res.violations.some((v) => v.invariantCode === "SEC-SQLI"),
+        `${label} should flag SEC-SQLI violation`
+      );
+      assert.ok(
+        res.violations.some((v) => v.invariantCode === "SEC-AUTHZ"),
+        `${label} should flag SEC-AUTHZ violation`
+      );
+      assert.ok(
+        res.epistemicQuestions.some((q) => q.predicate === "service_replicas"),
+        `${label} should escalate unknown service_replicas`
+      );
+      assert.ok(
+        res.epistemicQuestions.some((q) => q.predicate === "redis_invalidation_on_revoke"),
+        `${label} should escalate unknown redis_invalidation_on_revoke`
+      );
+      assert.ok(
+        res.epistemicQuestions.some((q) => q.predicate === "endpoint_idempotent"),
+        `${label} should escalate unknown endpoint_idempotent`
+      );
+
+      store.close();
+    }
+  });
 });
