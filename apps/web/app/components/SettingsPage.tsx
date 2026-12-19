@@ -1,5 +1,15 @@
-import React, { useState } from "react";
-import { CheckCircle2, FolderSearch, Trash2, XCircle, Zap } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  CheckCircle2,
+  FolderSearch,
+  Loader2,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+  XCircle,
+  Zap,
+} from "lucide-react";
 
 interface SettingsPageProps {
   aiBaseUrl: string;
@@ -14,15 +24,42 @@ interface SettingsPageProps {
   scanning: boolean;
 }
 
+interface DiscoveredModel {
+  id: string;
+  ownedBy?: string;
+}
+
 const PRESETS = [
   { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
-  { label: "NVIDIA NIM", baseUrl: "https://integrate.api.nvidia.com/v1", model: "nvidia/nemotron-3.5-lightning-30b-a3b" },
+  {
+    label: "NVIDIA NIM",
+    baseUrl: "https://integrate.api.nvidia.com/v1",
+    model: "nvidia/nemotron-3.5-lightning-30b-a3b",
+  },
   { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
   { label: "Groq", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
-  { label: "Together", baseUrl: "https://api.together.xyz/v1", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo" },
+  {
+    label: "Together",
+    baseUrl: "https://api.together.xyz/v1",
+    model: "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+  },
   { label: "Ollama (Local)", baseUrl: "http://localhost:11434/v1", model: "qwen2.5-coder:7b" },
   { label: "LM Studio", baseUrl: "http://localhost:1234/v1", model: "local-model" },
 ];
+
+function detectProviderFromKey(apiKey: string): { label: string; baseUrl: string } | null {
+  const trimmed = apiKey.trim();
+  if (trimmed.startsWith("nvapi-")) {
+    return { label: "NVIDIA NIM", baseUrl: "https://integrate.api.nvidia.com/v1" };
+  }
+  if (trimmed.startsWith("sk-or-")) {
+    return { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" };
+  }
+  if (trimmed.startsWith("gsk_")) {
+    return { label: "Groq", baseUrl: "https://api.groq.com/openai/v1" };
+  }
+  return null;
+}
 
 export default function SettingsPage({
   aiBaseUrl,
@@ -42,6 +79,97 @@ export default function SettingsPage({
     message: string;
   } | null>(null);
 
+  const [detectedProvider, setDetectedProvider] = useState<string | null>(null);
+  const [models, setModels] = useState<DiscoveredModel[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [modelQuery, setModelQuery] = useState("");
+  const lastAutoFetchRef = useRef<string>("");
+
+  const fetchModels = useCallback(
+    async (baseUrl: string, apiKey: string, silent = false) => {
+      const cleanedUrl = baseUrl.trim();
+      if (!cleanedUrl.startsWith("https://")) {
+        if (!silent) {
+          setModelsError("Live model discovery requires an HTTPS BASE_URL.");
+        }
+        return;
+      }
+
+      setLoadingModels(true);
+      setModelsError(null);
+      try {
+        const res = await fetch("/api/ai/models", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ baseUrl: cleanedUrl, apiKey: apiKey.trim() }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          models?: DiscoveredModel[];
+          error?: string;
+        };
+        if (!res.ok || !data.ok) {
+          setModels([]);
+          setModelsError(data.error ?? "Could not fetch models from provider.");
+          return;
+        }
+        const list = Array.isArray(data.models) ? data.models : [];
+        setModels(list);
+        if (list.length === 0) {
+          setModelsError("Provider returned an empty model list.");
+        }
+      } catch {
+        setModels([]);
+        setModelsError("Network error while listing models.");
+      } finally {
+        setLoadingModels(false);
+      }
+    },
+    []
+  );
+
+  // Auto-detect provider from key prefix when user types or pastes a key
+  const handleApiKeyChange = (value: string) => {
+    onChangeApiKey(value);
+    const detected = detectProviderFromKey(value);
+    if (detected) {
+      setDetectedProvider(detected.label);
+      if (aiBaseUrl !== detected.baseUrl) {
+        onChangeBaseUrl(detected.baseUrl);
+        setTestResult(null);
+      }
+    } else {
+      setDetectedProvider(null);
+    }
+  };
+
+  // Auto-fetch available models (debounced 500ms) when a valid HTTPS BASE_URL + key (>=12 chars) is set
+  useEffect(() => {
+    const trimmedUrl = aiBaseUrl.trim();
+    const trimmedKey = aiApiKey.trim();
+    if (!trimmedUrl.startsWith("https://") || trimmedKey.length < 12) return;
+
+    const sig = `${trimmedUrl}::${trimmedKey}`;
+    if (lastAutoFetchRef.current === sig) return;
+
+    const timer = window.setTimeout(() => {
+      lastAutoFetchRef.current = sig;
+      void fetchModels(trimmedUrl, trimmedKey, true);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [aiBaseUrl, aiApiKey, fetchModels]);
+
+  const filteredModels = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase();
+    if (!q) return models;
+    return models.filter(
+      (m) =>
+        m.id.toLowerCase().includes(q) ||
+        (m.ownedBy ? m.ownedBy.toLowerCase().includes(q) : false)
+    );
+  }, [models, modelQuery]);
+
   const handleTestConnection = async () => {
     setTesting(true);
     setTestResult(null);
@@ -55,7 +183,12 @@ export default function SettingsPage({
           model: aiModel,
         }),
       });
-      const data = (await res.json()) as any;
+      const data = (await res.json()) as {
+        ok?: boolean;
+        model?: string;
+        latencyMs?: number;
+        error?: string;
+      };
       if (data.ok) {
         setTestResult({
           ok: true,
@@ -83,7 +216,8 @@ export default function SettingsPage({
         <div className="space-y-1">
           <h2 className="text-base font-semibold text-white">OpenAI-Compatible AI Provider</h2>
           <p className="text-xs text-[#9A9AA3]">
-            Pick a preset or enter any OpenAI-style endpoint. Leave API Key blank for local Ollama or LM Studio.
+            Paste any OpenAI-compatible API key (e.g. NVIDIA NIM, OpenRouter, Groq, OpenAI) to
+            auto-detect the provider and list all available models for your key.
           </p>
         </div>
 
@@ -99,6 +233,9 @@ export default function SettingsPage({
                   onChangeBaseUrl(p.baseUrl);
                   onChangeModel(p.model);
                   setTestResult(null);
+                  setModels([]);
+                  setModelsError(null);
+                  setDetectedProvider(null);
                 }}
                 className={`px-3 py-1.5 rounded-lg text-xs border transition ${
                   active
@@ -114,35 +251,120 @@ export default function SettingsPage({
 
         <div className="space-y-3 text-xs">
           <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <label className="font-mono text-[11px] text-[#A1A1AA]">API_KEY</label>
+              {detectedProvider && (
+                <span className="inline-flex items-center gap-1 text-[10.5px] font-mono text-[#F97316]">
+                  <Sparkles className="h-3 w-3" />
+                  Auto-detected: {detectedProvider}
+                </span>
+              )}
+            </div>
+            <input
+              type="password"
+              placeholder="sk-... / nvapi-... / sk-or-... / gsk_... (optional for local)"
+              value={aiApiKey}
+              onChange={(e) => handleApiKeyChange(e.target.value)}
+              className="w-full h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white"
+            />
+          </div>
+
+          <div className="space-y-1">
             <label className="font-mono text-[11px] text-[#A1A1AA]">BASE_URL</label>
             <input
               type="text"
               value={aiBaseUrl}
-              onChange={(e) => onChangeBaseUrl(e.target.value)}
+              onChange={(e) => {
+                onChangeBaseUrl(e.target.value);
+                setModels([]);
+                setModelsError(null);
+              }}
               className="w-full h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white"
             />
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="font-mono text-[11px] text-[#A1A1AA]">MODEL</label>
+
+          <div className="space-y-1">
+            <label className="font-mono text-[11px] text-[#A1A1AA]">MODEL</label>
+            <div className="flex items-center gap-2">
               <input
                 type="text"
                 value={aiModel}
                 onChange={(e) => onChangeModel(e.target.value)}
-                className="w-full h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white"
+                className="flex-1 h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white"
               />
-            </div>
-            <div className="space-y-1">
-              <label className="font-mono text-[11px] text-[#A1A1AA]">API_KEY</label>
-              <input
-                type="password"
-                placeholder="sk-... / nvapi-... (optional for local)"
-                value={aiApiKey}
-                onChange={(e) => onChangeApiKey(e.target.value)}
-                className="w-full h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white"
-              />
+              <button
+                type="button"
+                disabled={loadingModels || !aiBaseUrl.trim().startsWith("https://")}
+                onClick={() => void fetchModels(aiBaseUrl, aiApiKey, false)}
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-[#2E2E38] bg-[#1C1C22] hover:bg-[#25252E] text-xs text-white whitespace-nowrap transition disabled:opacity-45"
+                title="Fetch available models from GET {BASE_URL}/models"
+              >
+                {loadingModels ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F97316]" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5 text-[#F97316]" />
+                )}
+                Fetch Models
+              </button>
             </div>
           </div>
+
+          {modelsError && (
+            <div className="p-2.5 rounded-lg border border-[#E5484D]/35 bg-[#E5484D]/10 text-[11px] font-mono text-[#FF8A8E]">
+              {modelsError}
+            </div>
+          )}
+
+          {models.length > 0 && (
+            <div className="rounded-lg border border-[#26262F] bg-[#0F0F12] overflow-hidden">
+              <div className="h-9 px-3 border-b border-[#22222A] flex items-center gap-2">
+                <Search className="h-3.5 w-3.5 text-[#7E7E87] shrink-0" />
+                <input
+                  type="text"
+                  placeholder={`Search ${models.length} available models...`}
+                  value={modelQuery}
+                  onChange={(e) => setModelQuery(e.target.value)}
+                  className="flex-1 bg-transparent text-xs text-white placeholder-[#6E6E77] focus:outline-none font-mono"
+                />
+                <span className="text-[10px] font-mono text-[#7E7E87] shrink-0">
+                  {filteredModels.length}/{models.length}
+                </span>
+              </div>
+              <div className="max-h-56 overflow-y-auto p-1.5 space-y-0.5">
+                {filteredModels.length === 0 ? (
+                  <div className="px-3 py-4 text-center text-[11px] text-[#7E7E87]">
+                    No models match &ldquo;{modelQuery}&rdquo;.
+                  </div>
+                ) : (
+                  filteredModels.map((m) => {
+                    const selected = aiModel === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          onChangeModel(m.id);
+                          setTestResult(null);
+                        }}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-md border flex items-center justify-between gap-2 transition ${
+                          selected
+                            ? "bg-[#22222B] border-[#F97316] text-white"
+                            : "border-transparent hover:bg-[#191920] text-[#C4C4CC] hover:text-white"
+                        }`}
+                      >
+                        <span className="font-mono text-[11px] truncate">{m.id}</span>
+                        {m.ownedBy && (
+                          <span className="text-[10px] font-mono text-[#7E7E87] shrink-0">
+                            {m.ownedBy}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {testResult && (
