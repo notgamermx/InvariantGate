@@ -26,4 +26,5 @@ export default [
   route("api/facts", "routes/api.facts.ts"),
   route("api/ai/test", "routes/api.ai.test.ts"),
   route("api/ai/models", "routes/api.ai.models.ts"),
+  route("api/ai/chat", "routes/api.ai.chat.ts"),
 ] satisfies RouteConfig;

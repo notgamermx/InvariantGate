@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router";
 import type { EvaluationResult } from "@invariantgate/core/edge";
 import { ArrowUpRight, GitPullRequest, LayoutGrid, MessageSquare } from "lucide-react";
 import DiffViewer from "~/components/DiffViewer";
+import PrReviewChat from "~/components/PrReviewChat";
 import ReviewSummaryCard from "~/components/ReviewSummaryCard";
 import TurnstileWidget from "~/components/TurnstileWidget";
 import { useAppLayout } from "./_app";
@@ -58,7 +59,7 @@ export default function ReviewIndexRoute() {
 
   const [loading, setLoading] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
-  const [railSubTab, setRailSubTab] = useState<"trace" | "fix" | "comment">("trace");
+  const [railSubTab, setRailSubTab] = useState<"chat" | "trace" | "fix" | "comment">("chat");
 
   // Auto-load signed-in user's GitHub repositories
   useEffect(() => {
@@ -131,7 +132,7 @@ export default function ReviewIndexRoute() {
   const handleSelectEval = (ev: EvaluationResult) => {
     setSelectedEvalId(ev.id);
     setCodeDraft(ev.diffCode);
-    setRailSubTab("trace");
+    setRailSubTab("chat");
     setSearchParams({});
   };
 
@@ -650,16 +651,19 @@ export default function ReviewIndexRoute() {
                     </div>
                   )}
 
-                  <div className="px-4 border-b border-[#1E1E23] flex items-center gap-4 text-xs">
+                  <div className="px-4 border-b border-[#1E1E23] flex items-center gap-4 text-xs overflow-x-auto">
                     {[
+                      { id: "chat", label: "Chat" },
                       { id: "trace", label: `Proof Trace (${selectedEval.proofChain.length})` },
                       { id: "fix", label: `Fix Plan (${selectedEval.fixPlan.length})` },
                       { id: "comment", label: "PR Comment" },
                     ].map((st) => (
                       <button
                         key={st.id}
-                        onClick={() => setRailSubTab(st.id as "trace" | "fix" | "comment")}
-                        className={`py-2.5 border-b-2 transition ${
+                        onClick={() =>
+                          setRailSubTab(st.id as "chat" | "trace" | "fix" | "comment")
+                        }
+                        className={`py-2.5 border-b-2 whitespace-nowrap transition ${
                           railSubTab === st.id
                             ? "border-[#F97316] text-white font-medium"
                             : "border-transparent text-[#8E8E98] hover:text-white"
@@ -670,7 +674,16 @@ export default function ReviewIndexRoute() {
                     ))}
                   </div>
 
-                  <div className="p-4 flex-1 overflow-y-auto">
+                  <div className="p-4 flex-1 overflow-y-auto flex flex-col">
+                    {railSubTab === "chat" && (
+                      <PrReviewChat
+                        evaluation={selectedEval}
+                        aiBaseUrl={aiBaseUrl}
+                        aiModel={aiModel}
+                        aiApiKey={aiApiKey}
+                      />
+                    )}
+
                     {railSubTab === "trace" && (
                       <ol className="relative border-l border-[#26262C] ml-2 space-y-4">
                         {selectedEval.proofChain.map((step, i) => (
