@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveTruthFromFacts } from "./evaluator.js";
 import type {
   DecisionLogEntry,
   Entity,
@@ -10,6 +11,7 @@ import type {
   Fact,
   GraphEdge,
   InvariantRule,
+  ResolvedTruth,
   TruthGraphSnapshot,
 } from "./types.js";
 
@@ -294,19 +296,12 @@ export class TruthGraphStore {
   }
 
   /**
-   * C2 Retrieval: Returns the single active (non-superseded) truth for an entity+predicate,
-   * along with any superseded historical facts that were explicitly invalidated.
+   * C2 Contradiction-Aware Retrieval: Returns the single active (non-superseded) truth
+   * for an entity+predicate, or flags hasConflict when multiple ACTIVE facts disagree.
    */
-  public resolveTruth(entityId: string, predicate: string): {
-    active?: Fact;
-    unknown?: Fact;
-    superseded: Fact[];
-  } {
+  public resolveTruth(entityId: string, predicate: string): ResolvedTruth {
     const all = this.getFacts({ entityId, predicate });
-    const active = all.find((f) => f.status === "ACTIVE");
-    const unknown = !active ? all.find((f) => f.status === "UNKNOWN") : undefined;
-    const superseded = all.filter((f) => f.status === "SUPERSEDED");
-    return { active, unknown, superseded };
+    return resolveTruthFromFacts(all);
   }
 
   public upsertEdge(edge: GraphEdge): void {

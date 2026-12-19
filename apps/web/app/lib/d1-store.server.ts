@@ -1,17 +1,18 @@
 import {
   DEFAULT_REVIEWER_CONFIG,
+  evaluatePullRequestWithAdapter,
   parseCodeSignalsEdge,
+  resolveEpistemicQuestionWithAdapter,
+  resolveTruthFromFacts,
   type DecisionLogEntry,
   type Entity,
   type EpistemicQuestion,
   type EvaluationResult,
   type Fact,
-  type GateVerdict,
   type GraphEdge,
   type InvariantRule,
-  type InvariantViolation,
-  type ProofStep,
   type PullRequestInput,
+  type ResolvedTruth,
   type ReviewerConfig,
   type TruthGraphSnapshot,
 } from "@invariantgate/core/edge";
@@ -335,12 +336,9 @@ export class D1TruthGraphStore {
     }));
   }
 
-  public async resolveTruth(entityId: string, predicate: string) {
+  public async resolveTruth(entityId: string, predicate: string): Promise<ResolvedTruth> {
     const all = await this.getFacts({ entityId, predicate });
-    const active = all.find((f) => f.status === "ACTIVE");
-    const unknown = !active ? all.find((f) => f.status === "UNKNOWN") : undefined;
-    const superseded = all.filter((f) => f.status === "SUPERSEDED");
-    return { active, unknown, superseded };
+    return resolveTruthFromFacts(all);
   }
 
   public async upsertEdge(edge: GraphEdge): Promise<void> {
@@ -715,231 +713,11 @@ export async function evaluatePullRequestD1(
   store: D1TruthGraphStore,
   pr: PullRequestInput
 ): Promise<EvaluationResult> {
-  const proofChain: ProofStep[] = [];
-  const violations: InvariantViolation[] = [];
-  const epistemicQuestions: EpistemicQuestion[] = [];
-  const supersededFactsRejected: Fact[] = [];
-  const fixPlan: string[] = [];
-
-  const existingSvc = await store.getEntity(pr.serviceId);
-  const ownerHandle = existingSvc?.ownerHandle ?? "@codeowners";
-  if (!existingSvc) {
-    await store.upsertEntity({
-      id: pr.serviceId,
-      name: pr.serviceId.replace(/^(svc:|ep:)/, ""),
-      type: "service",
-      description: "Discovered during PR evaluation",
-      ownerHandle,
-      createdAt: new Date().toISOString(),
-    });
-  }
-
-  const signals = parseCodeSignalsEdge(pr.diffCode, pr.language, pr.filePath);
-  if (signals.length === 0) {
-    proofChain.push({
-      anchor: "C1",
-      title: "Edge AST Parse — No High-Risk Primitives Detected",
-      detail: `Parsed ${pr.filePath} (${pr.language}). No cache writes, process-local locks, or retry loops detected.`,
-      evidenceRef: pr.filePath,
-      status: "SAFE",
-    });
-  } else {
-    for (const sig of signals) {
-      proofChain.push({
-        anchor: "C1",
-        title: `Extracted ${sig.kind}`,
-        detail: `Detected \`${sig.snippet}\` inside \`${sig.symbol}\` (${sig.filePath}:${sig.line}).`,
-        evidenceRef: `${sig.filePath}#L${sig.line}`,
-        status: "FACT",
-      });
-    }
-  }
-
-  for (const sig of signals.filter((s) => s.kind === "CACHE_WRITE")) {
-    const ttl = Number(sig.metadata.ttlSeconds ?? 0);
-    const targetEntity = pr.endpointId ?? pr.serviceId;
-    const fieldClassTruth = await store.resolveTruth(targetEntity, "field_class");
-    supersededFactsRejected.push(...fieldClassTruth.superseded);
-    const isAuthCritical =
-      fieldClassTruth.active?.value === "auth_critical" || Boolean(sig.metadata.cachesAuthFields);
-
-    if (isAuthCritical && ttl > 0 && !sig.metadata.publicProfileOnly) {
-      const invPath = await store.resolveTruth(pr.serviceId, "redis_invalidation_on_revoke");
-      if (invPath.active?.value === "false") {
-        const proofSummary = `${sig.symbol}() caches auth-critical data (TTL=${ttl}s) with no revocation invalidation path → violates INV-04`;
-        violations.push({
-          invariantCode: "INV-04",
-          invariantName: "Auth Consistency & Immediate Revocation",
-          severity: "CRITICAL",
-          filePath: sig.filePath,
-          line: sig.line,
-          symbol: sig.symbol,
-          message: `Caching auth-critical data for ${ttl}s breaks immediate revocation.`,
-          proofSummary,
-        });
-        proofChain.push({
-          anchor: "C3",
-          title: "Deterministic Violation: INV-04",
-          detail: proofSummary,
-          evidenceRef: `${sig.filePath}#L${sig.line}`,
-          status: "VIOLATION",
-        });
-        fixPlan.push("Split cacheable public profile fields from live auth-critical permission queries.");
-      } else if (invPath.active?.value !== "true") {
-        const unknownFactId = invPath.unknown?.id ?? `fact-unknown-invalidation-${pr.serviceId}`;
-        await store.upsertFact({
-          id: unknownFactId,
-          entityId: pr.serviceId,
-          predicate: "redis_invalidation_on_revoke",
-          value: "UNKNOWN",
-          status: "UNKNOWN",
-          confidence: 0,
-          sourceType: "AST",
-          sourceRef: `${sig.filePath}#L${sig.line}`,
-          sourceLabel: "Unverified Invalidation Path",
-          timestamp: new Date().toISOString(),
-        });
-        const q: EpistemicQuestion = {
-          id: `eq-pr${pr.prNumber}-invalidation-${pr.serviceId}`,
-          prNumber: pr.prNumber,
-          invariantCode: "INV-04",
-          unknownFactId,
-          entityId: pr.serviceId,
-          predicate: "redis_invalidation_on_revoke",
-          ownerHandle,
-          ownerTeam: "CODEOWNERS",
-          question: `Does a permission-revocation path explicitly invalidate cached keys for \`${targetEntity}\`?`,
-          contextSummary: `PR #${pr.prNumber} caches auth-sensitive data for ${ttl}s; invalidation path is UNKNOWN.`,
-          status: "OPEN",
-          options: [
-            {
-              id: "opt-no-invalidation",
-              label: "No external invalidation exists — block auth caching",
-              description: "Records false and compiles permanent invariant.",
-              effectType: "BLOCK_AND_COMPILE_INVARIANT",
-              resolvedValue: "false",
-              compiledInvariant: {
-                code: `INV-04-${pr.prNumber}`,
-                name: `No Uninvalidated Cache on ${targetEntity}`,
-                description: `Confirmed by ${ownerHandle}: no cache invalidation exists on revoke.`,
-                category: "AUTH_CONSISTENCY",
-                targetEntityId: targetEntity,
-                ruleSpec: { signalKind: "CACHE_WRITE", forbidAuthCriticalCaching: true },
-              },
-            },
-            {
-              id: "opt-yes-invalidation",
-              label: "Yes — revocation invalidates this cache key",
-              description: "Records true and unblocks caching.",
-              effectType: "CONFIRM_SAFE_AND_RECORD_FACT",
-              resolvedValue: "true",
-            },
-          ],
-        };
-        await store.upsertEpistemicQuestion(q);
-        epistemicQuestions.push(q);
-        proofChain.push({
-          anchor: "C6",
-          title: "Epistemic Confidence Gate: UNVERIFIED_INVALIDATION_PATH",
-          detail: `Escalated to ${ownerHandle} because revocation invalidation is UNKNOWN.`,
-          evidenceRef: `${sig.filePath}#L${sig.line}`,
-          status: "UNKNOWN",
-        });
-      }
-    }
-  }
-
-  for (const sig of signals.filter((s) => s.kind === "LOCAL_LOCK")) {
-    const replicaTruth = await store.resolveTruth(pr.serviceId, "service_replicas");
-    supersededFactsRejected.push(...replicaTruth.superseded);
-    if (replicaTruth.active && Number(replicaTruth.active.value) > 1) {
-      const proofSummary = `${sig.symbol} uses ${String(sig.metadata.lockType)} on ${replicaTruth.active.value} replicas → violates INV-02`;
-      violations.push({
-        invariantCode: "INV-02",
-        invariantName: "Cross-Replica Atomicity",
-        severity: "CRITICAL",
-        filePath: sig.filePath,
-        line: sig.line,
-        symbol: sig.symbol,
-        message: `Process-local lock fails across ${replicaTruth.active.value} replicas.`,
-        proofSummary,
-      });
-      proofChain.push({
-        anchor: "C3",
-        title: "Deterministic Violation: INV-02",
-        detail: proofSummary,
-        evidenceRef: `${sig.filePath}#L${sig.line}`,
-        status: "VIOLATION",
-      });
-      fixPlan.push("Replace process-local lock with DB row-level locking or a distributed lease.");
-    }
-  }
-
-  for (const sig of signals.filter((s) => s.kind === "AUTO_RETRY")) {
-    const targetEntity = pr.endpointId ?? `ep:POST:${String(sig.metadata.targetUrl ?? "unknown")}`;
-    const idemp = await store.resolveTruth(targetEntity, "endpoint_idempotent");
-    if (idemp.active?.value === "false") {
-      const proofSummary = `${sig.symbol}() retries non-idempotent endpoint ${targetEntity} → violates INV-07`;
-      violations.push({
-        invariantCode: "INV-07",
-        invariantName: "Payment Retry Idempotency",
-        severity: "CRITICAL",
-        filePath: sig.filePath,
-        line: sig.line,
-        symbol: sig.symbol,
-        message: `Automatic retries on non-idempotent ${targetEntity} risk duplicate charges.`,
-        proofSummary,
-      });
-      proofChain.push({
-        anchor: "C3",
-        title: "Deterministic Violation: INV-07",
-        detail: proofSummary,
-        evidenceRef: `${sig.filePath}#L${sig.line}`,
-        status: "VIOLATION",
-      });
-    }
-  }
-
-  const verdict: GateVerdict =
-    violations.length > 0
-      ? "BLOCK"
-      : epistemicQuestions.length > 0
-      ? "NEEDS_OWNER_VERIFICATION"
-      : "APPROVE";
-
-  const summary =
-    verdict === "BLOCK"
-      ? `Blocked merge: ${violations.length} deterministic invariant violation(s) proven.`
-      : verdict === "NEEDS_OWNER_VERIFICATION"
-      ? `Paused merge: ${epistemicQuestions.length} required graph fact(s) UNKNOWN.`
-      : "Approved: zero deterministic invariant violations detected.";
-
-  const result: EvaluationResult = {
-    id: `eval-pr-${pr.prNumber}-${pr.filePath.replace(/[^a-zA-Z0-9]/g, "_")}`,
-    prNumber: pr.prNumber,
-    prTitle: pr.title,
-    author: pr.author,
-    repoFullName: pr.repoFullName,
-    prUrl: pr.prUrl,
-    serviceId: pr.serviceId,
-    endpointId: pr.endpointId,
-    filePath: pr.filePath,
-    language: pr.language,
-    diffCode: pr.diffCode,
-    verdict,
-    summary,
-    signals,
-    proofChain,
-    violations,
-    supersededFactsRejected,
-    epistemicQuestions,
-    fixPlan,
-    ciCheckMarkdown: `<!-- invariantgate-check -->\n## InvariantGate — PR #${pr.prNumber}\n**${verdict}** — ${summary}`,
-    evaluatedAt: new Date().toISOString(),
-  };
-
-  await store.saveEvaluation(result);
-  return result;
+  return evaluatePullRequestWithAdapter(
+    store,
+    async (code, language, filePath) => parseCodeSignalsEdge(code, language, filePath),
+    pr
+  );
 }
 
 export async function resolveEpistemicQuestionD1(
@@ -948,68 +726,5 @@ export async function resolveEpistemicQuestionD1(
   optionId: string,
   actor?: string
 ) {
-  const question = await store.getEpistemicQuestion(questionId);
-  if (!question) throw new Error(`Epistemic question not found: ${questionId}`);
-  const option = question.options.find((o) => o.id === optionId);
-  if (!option) throw new Error(`Option ${optionId} not found`);
-
-  const resolvedBy = actor ?? question.ownerHandle;
-  const now = new Date().toISOString();
-  const newFactId = `fact-resolved-${question.id}-${Date.now()}`;
-
-  await store.supersedeFact(question.unknownFactId, {
-    id: newFactId,
-    entityId: question.entityId,
-    predicate: question.predicate,
-    value: option.resolvedValue,
-    status: "ACTIVE",
-    confidence: 1.0,
-    sourceType: "OWNER_DECISION",
-    sourceRef: `pr://${question.prNumber}/owner-decision/${question.id}`,
-    sourceLabel: `Owner Verification by ${resolvedBy}`,
-    timestamp: now,
-    notes: `${option.label} — ${option.description}`,
-  });
-
-  let compiledInvariantCode: string | undefined;
-  if (option.effectType === "BLOCK_AND_COMPILE_INVARIANT" && option.compiledInvariant) {
-    const ci = option.compiledInvariant;
-    compiledInvariantCode = ci.code;
-    await store.upsertInvariant({
-      id: `inv-learned-${ci.code.toLowerCase()}`,
-      code: ci.code,
-      name: ci.name,
-      description: ci.description,
-      severity: "CRITICAL",
-      category: ci.category,
-      origin: "OWNER_CONFIRMED",
-      active: true,
-      targetEntityId: ci.targetEntityId,
-      ruleSpec: ci.ruleSpec,
-      createdAt: now,
-      learnedFrom: `PR #${question.prNumber} decision by ${resolvedBy}`,
-      falsePositiveCount: 0,
-    });
-  }
-
-  const updatedQuestion: EpistemicQuestion = {
-    ...question,
-    status: "RESOLVED",
-    resolvedOptionId: option.id,
-    resolvedBy,
-    resolvedAt: now,
-  };
-  await store.upsertEpistemicQuestion(updatedQuestion);
-  await store.addDecision({
-    id: `dec-${Date.now()}`,
-    prNumber: question.prNumber,
-    decisionType: "OWNER_VERIFICATION",
-    actor: resolvedBy,
-    summary: option.label,
-    factId: newFactId,
-    invariantCode: compiledInvariantCode,
-    timestamp: now,
-  });
-
-  return { question: updatedQuestion, newFactId, compiledInvariantCode };
+  return resolveEpistemicQuestionWithAdapter(store, questionId, optionId, actor);
 }

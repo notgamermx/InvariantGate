@@ -163,7 +163,7 @@ server.tool(
     actor: z.string().optional(),
   },
   async ({ questionId, optionId, actor }) => {
-    const resolved = resolveEpistemicQuestion(store, questionId, optionId, actor);
+    const resolved = await resolveEpistemicQuestion(store, questionId, optionId, actor);
     return {
       content: [{ type: "text", text: JSON.stringify(resolved, null, 2) }],
     };

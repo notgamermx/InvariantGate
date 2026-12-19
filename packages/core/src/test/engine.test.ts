@@ -9,10 +9,16 @@ import {
   chunkDiffFiles,
   ensureCoreInvariants,
   evaluatePullRequest,
+  evaluatePullRequestWithAdapter,
+  extractTtlInfo,
   ingestRepository,
+  parseCodeSignals,
+  parseCodeSignalsEdge,
   parseReviewerYaml,
   resolveEpistemicQuestion,
+  sanitizeGitHubMarkdown,
   shouldIgnoreFile,
+  validateAiBaseUrl,
 } from "../index.js";
 
 describe("InvariantGate Real Repo Ingestion & Engine (C1-C7)", () => {
@@ -51,6 +57,8 @@ describe("InvariantGate Real Repo Ingestion & Engine (C1-C7)", () => {
       });
 
       assert.equal(res.verdict, "BLOCK");
+      assert.equal(res.deterministicVerdict, "BLOCK");
+      assert.equal(res.reviewRecommendation, "REQUEST_CHANGES");
       assert.ok(res.violations.some((v) => v.invariantCode === "INV-02"));
       store.close();
     } finally {
@@ -58,7 +66,7 @@ describe("InvariantGate Real Repo Ingestion & Engine (C1-C7)", () => {
     }
   });
 
-  it("escalates unknown auth-cache invalidation (C6), compiles permanent rule (C5), and approves clean split", async () => {
+  it("escalates unknown auth-cache invalidation (C6), compiles permanent rule (C5), and blocks on re-run", async () => {
     const store = new TruthGraphStore(":memory:");
     ensureCoreInvariants(store);
 
@@ -83,8 +91,7 @@ describe("InvariantGate Real Repo Ingestion & Engine (C1-C7)", () => {
     assert.equal(eval1.verdict, "NEEDS_OWNER_VERIFICATION");
     assert.equal(eval1.epistemicQuestions.length, 1);
 
-    // C5 owner decision compiles permanent invariant
-    const resolved = resolveEpistemicQuestion(
+    const resolved = await resolveEpistemicQuestion(
       store,
       eval1.epistemicQuestions[0].id,
       "opt-no-invalidation",
@@ -92,7 +99,6 @@ describe("InvariantGate Real Repo Ingestion & Engine (C1-C7)", () => {
     );
     assert.equal(resolved.compiledInvariantCode, "INV-04-7");
 
-    // Re-evaluating now deterministically BLOCKs
     const eval2 = await evaluatePullRequest(store, {
       prNumber: 7,
       title: "Cache account summary",
@@ -144,5 +150,355 @@ system_invariants:
       40
     );
     assert.equal(chunks.length, 2);
+  });
+});
+
+describe("InvariantGate v0.2 Adversarial Regression & Parity Suite", () => {
+  const lockCode = `public class Worker {
+  public synchronized void run() {
+    mutate();
+  }
+}`;
+
+  const retryCode = `export async function charge(orderId: string) {
+  return retryWithBackoff(() => post("/v2/charge", { orderId }), { maxRetries: 3 });
+}`;
+
+  it("handles LOCAL_LOCK for 12 replicas (BLOCK), 1 replica (APPROVE), and unknown (NEEDS_OWNER_VERIFICATION)", async () => {
+    const store = new TruthGraphStore(":memory:");
+    ensureCoreInvariants(store);
+
+    // Unknown replica count -> escalate
+    const unknownRes = await evaluatePullRequest(store, {
+      prNumber: 101,
+      title: "Lock unknown svc",
+      author: "@dev",
+      description: "",
+      serviceId: "svc:unknown-svc",
+      filePath: "src/Worker.java",
+      language: "java",
+      diffCode: lockCode,
+    });
+    assert.equal(unknownRes.verdict, "NEEDS_OWNER_VERIFICATION");
+
+    // 1 replica -> APPROVE
+    store.upsertEntity({
+      id: "svc:singleton-svc",
+      name: "singleton-svc",
+      type: "service",
+      description: "Single replica",
+      createdAt: new Date().toISOString(),
+    });
+    store.upsertFact({
+      id: "fact-single-1",
+      entityId: "svc:singleton-svc",
+      predicate: "service_replicas",
+      value: "1",
+      status: "ACTIVE",
+      confidence: 1,
+      sourceType: "K8S_YAML",
+      sourceRef: "k8s/singleton.yaml#L5",
+      sourceLabel: "singleton.yaml",
+      timestamp: new Date().toISOString(),
+    });
+    const singleRes = await evaluatePullRequest(store, {
+      prNumber: 102,
+      title: "Lock single svc",
+      author: "@dev",
+      description: "",
+      serviceId: "svc:singleton-svc",
+      filePath: "src/Worker.java",
+      language: "java",
+      diffCode: lockCode,
+    });
+    assert.equal(singleRes.verdict, "APPROVE");
+
+    // 12 replicas -> BLOCK
+    store.upsertEntity({
+      id: "svc:multi-svc",
+      name: "multi-svc",
+      type: "service",
+      description: "12 replicas",
+      createdAt: new Date().toISOString(),
+    });
+    store.upsertFact({
+      id: "fact-multi-12",
+      entityId: "svc:multi-svc",
+      predicate: "service_replicas",
+      value: "12",
+      status: "ACTIVE",
+      confidence: 1,
+      sourceType: "K8S_YAML",
+      sourceRef: "k8s/multi.yaml#L5",
+      sourceLabel: "multi.yaml",
+      timestamp: new Date().toISOString(),
+    });
+    const multiRes = await evaluatePullRequest(store, {
+      prNumber: 103,
+      title: "Lock multi svc",
+      author: "@dev",
+      description: "",
+      serviceId: "svc:multi-svc",
+      filePath: "src/Worker.java",
+      language: "java",
+      diffCode: lockCode,
+    });
+    assert.equal(multiRes.verdict, "BLOCK");
+
+    store.close();
+  });
+
+  it("handles AUTO_RETRY for non-idempotent (BLOCK) and unknown idempotency (NEEDS_OWNER_VERIFICATION)", async () => {
+    const store = new TruthGraphStore(":memory:");
+    ensureCoreInvariants(store);
+
+    const unknownRes = await evaluatePullRequest(store, {
+      prNumber: 201,
+      title: "Retry unknown endpoint",
+      author: "@dev",
+      description: "",
+      serviceId: "svc:pay",
+      endpointId: "ep:POST:/v2/charge",
+      filePath: "src/pay.ts",
+      language: "typescript",
+      diffCode: retryCode,
+    });
+    assert.equal(unknownRes.verdict, "NEEDS_OWNER_VERIFICATION");
+
+    await resolveEpistemicQuestion(
+      store,
+      unknownRes.epistemicQuestions[0].id,
+      "opt-not-idempotent",
+      "@payments-lead"
+    );
+
+    const blockedRes = await evaluatePullRequest(store, {
+      prNumber: 201,
+      title: "Retry non-idempotent endpoint",
+      author: "@dev",
+      description: "",
+      serviceId: "svc:pay",
+      endpointId: "ep:POST:/v2/charge",
+      filePath: "src/pay.ts",
+      language: "typescript",
+      diffCode: retryCode,
+    });
+    assert.equal(blockedRes.verdict, "BLOCK");
+    assert.ok(blockedRes.violations.some((v) => v.invariantCode === "INV-07"));
+
+    store.close();
+  });
+
+  it("detects conflicting ACTIVE facts (1 vs 12 replicas) and escalates instead of guessing", async () => {
+    const store = new TruthGraphStore(":memory:");
+    ensureCoreInvariants(store);
+    store.upsertEntity({
+      id: "svc:conflict-svc",
+      name: "conflict-svc",
+      type: "service",
+      description: "Conflicting replicas",
+      createdAt: new Date().toISOString(),
+    });
+    store.upsertFact({
+      id: "fact-c-1",
+      entityId: "svc:conflict-svc",
+      predicate: "service_replicas",
+      value: "1",
+      status: "ACTIVE",
+      confidence: 1,
+      sourceType: "README",
+      sourceRef: "README.md",
+      sourceLabel: "README (old)",
+      timestamp: "2026-01-01T00:00:00Z",
+    });
+    store.upsertFact({
+      id: "fact-c-12",
+      entityId: "svc:conflict-svc",
+      predicate: "service_replicas",
+      value: "12",
+      status: "ACTIVE",
+      confidence: 1,
+      sourceType: "K8S_YAML",
+      sourceRef: "k8s/deploy.yaml#L6",
+      sourceLabel: "k8s/deploy.yaml",
+      timestamp: "2026-06-01T00:00:00Z",
+    });
+
+    const truth = store.resolveTruth("svc:conflict-svc", "service_replicas");
+    assert.equal(truth.hasConflict, true);
+    assert.equal(truth.active, undefined);
+    assert.equal(truth.conflictingActive.length, 2);
+
+    const res = await evaluatePullRequest(store, {
+      prNumber: 301,
+      title: "Add local lock on conflicting svc",
+      author: "@dev",
+      description: "",
+      serviceId: "svc:conflict-svc",
+      filePath: "src/Worker.java",
+      language: "java",
+      diffCode: lockCode,
+    });
+    assert.equal(res.verdict, "NEEDS_OWNER_VERIFICATION");
+    assert.ok(res.epistemicQuestions[0].unknownFactId.startsWith("conflict::"));
+
+    // Resolve conflict in favor of 12 replicas -> supersedes both old facts
+    await resolveEpistemicQuestion(
+      store,
+      res.epistemicQuestions[0].id,
+      "opt-conflict-12",
+      "@sre-owner"
+    );
+
+    const resolvedTruth = store.resolveTruth("svc:conflict-svc", "service_replicas");
+    assert.equal(resolvedTruth.hasConflict, false);
+    assert.equal(resolvedTruth.active?.value, "12");
+    assert.equal(resolvedTruth.superseded.length, 2);
+
+    const afterRes = await evaluatePullRequest(store, {
+      prNumber: 301,
+      title: "Add local lock on conflicting svc",
+      author: "@dev",
+      description: "",
+      serviceId: "svc:conflict-svc",
+      filePath: "src/Worker.java",
+      language: "java",
+      diffCode: lockCode,
+    });
+    assert.equal(afterRes.verdict, "BLOCK");
+
+    store.close();
+  });
+
+  it("isolates function scope so auth in one function does not leak to a public cache in the same file", async () => {
+    const mixedCode = `export async function readPermissions(userId: string) {
+  const role_permissions = await db.queryRoles(userId);
+  return role_permissions;
+}
+
+export async function cacheCatalog(sku: string, item: object) {
+  await redis.setex("catalog:" + sku, 300, JSON.stringify(item));
+}`;
+
+    for (const [label, parser] of [
+      ["tree-sitter", parseCodeSignals],
+      ["edge-heuristic", parseCodeSignalsEdge],
+    ] as const) {
+      const signals = await parser(mixedCode, "typescript", "src/mixed.ts");
+      const cacheSig = signals.find((s) => s.kind === "CACHE_WRITE");
+      assert.ok(cacheSig, `${label} should detect cache write`);
+      assert.equal(cacheSig.symbol, "cacheCatalog", `${label} enclosing symbol`);
+      assert.equal(
+        cacheSig.metadata.cachesAuthFields,
+        false,
+        `${label} must not leak auth context from readPermissions to cacheCatalog`
+      );
+      if (label === "edge-heuristic") {
+        assert.equal(cacheSig.parser, "edge-heuristic");
+      } else {
+        assert.equal(cacheSig.parser, "tree-sitter");
+      }
+    }
+  });
+
+  it("does not invent a 300s default TTL when TTL is unknown and escalates via C6", async () => {
+    const unknownTtlCode = `export async function cacheSession(userId: string, dynamicTtl: number) {
+  const role_permissions = await db.getRoles(userId);
+  await redis.setex("acct:" + userId, dynamicTtl, JSON.stringify(role_permissions));
+}`;
+
+    const edgeSigs = parseCodeSignalsEdge(unknownTtlCode, "typescript", "src/session.ts");
+    assert.equal(edgeSigs[0].metadata.ttlSeconds, null);
+    assert.equal(edgeSigs[0].metadata.ttlSource, "UNKNOWN");
+
+    const ttlConst = extractTtlInfo('"k", CACHE_TTL, payload', "const CACHE_TTL = 120;");
+    assert.equal(ttlConst.ttlSeconds, 120);
+    assert.equal(ttlConst.ttlSource, "CONSTANT");
+
+    const store = new TruthGraphStore(":memory:");
+    ensureCoreInvariants(store);
+    const res = await evaluatePullRequestWithAdapter(
+      store,
+      parseCodeSignalsEdge,
+      {
+        prNumber: 401,
+        title: "Cache with dynamic TTL",
+        author: "@dev",
+        description: "",
+        serviceId: "svc:session",
+        filePath: "src/session.ts",
+        language: "typescript",
+        diffCode: unknownTtlCode,
+      }
+    );
+    assert.equal(res.verdict, "NEEDS_OWNER_VERIFICATION");
+    assert.ok(res.proofChain.some((p) => p.title.includes("UNKNOWN_CACHE_TTL")));
+    store.close();
+  });
+
+  it("maintains 100% evaluator verdict parity between CLI (tree-sitter) and Web (edge-heuristic)", async () => {
+    const cases = [
+      {
+        prNumber: 501,
+        title: "Unknown local lock",
+        author: "@dev",
+        description: "",
+        serviceId: "svc:parity-lock",
+        filePath: "src/Parity.java",
+        language: "java" as const,
+        diffCode: lockCode,
+      },
+      {
+        prNumber: 502,
+        title: "Unknown retry",
+        author: "@dev",
+        description: "",
+        serviceId: "svc:parity-pay",
+        endpointId: "ep:POST:/v2/charge",
+        filePath: "src/pay.ts",
+        language: "typescript" as const,
+        diffCode: retryCode,
+      },
+      {
+        prNumber: 503,
+        title: "Auth cache with unknown TTL",
+        author: "@dev",
+        description: "",
+        serviceId: "svc:parity-auth",
+        filePath: "src/auth.ts",
+        language: "typescript" as const,
+        diffCode: `export async function cacheAuth(u: string, t: number) { const role_permissions = 1; await redis.setex(u, t, role_permissions); }`,
+      },
+    ];
+
+    for (const pr of cases) {
+      const cliStore = new TruthGraphStore(":memory:");
+      const webStore = new TruthGraphStore(":memory:");
+      ensureCoreInvariants(cliStore);
+      ensureCoreInvariants(webStore);
+
+      const cliRes = await evaluatePullRequestWithAdapter(cliStore, parseCodeSignals, pr);
+      const webRes = await evaluatePullRequestWithAdapter(webStore, parseCodeSignalsEdge, pr);
+
+      assert.equal(
+        webRes.verdict,
+        cliRes.verdict,
+        `Parity mismatch on PR #${pr.prNumber}: cli=${cliRes.verdict}, web=${webRes.verdict}`
+      );
+      cliStore.close();
+      webStore.close();
+    }
+  });
+
+  it("validates AI base URLs against SSRF and sanitizes GitHub markdown", () => {
+    assert.equal(validateAiBaseUrl("https://api.openai.com/v1").ok, true);
+    assert.equal(validateAiBaseUrl("http://api.openai.com/v1").ok, false);
+    assert.equal(validateAiBaseUrl("https://127.0.0.1/v1").ok, false);
+    assert.equal(validateAiBaseUrl("https://169.254.169.254/latest").ok, false);
+    assert.equal(validateAiBaseUrl("https://user:pass@api.openai.com/v1").ok, false);
+
+    const clean = sanitizeGitHubMarkdown('Hello @everyone <script>alert(1)</script>');
+    assert.equal(clean.includes("<script"), false);
+    assert.ok(clean.includes("`@everyone`"));
   });
 });

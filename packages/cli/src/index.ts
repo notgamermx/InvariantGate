@@ -260,10 +260,23 @@ Usage:
       });
     }
 
-    const hasBlock =
-      astResults.some((r) => r.verdict === "BLOCK") ||
-      aiIssues.some((i) => i.severity === "CRITICAL" || i.severity === "HIGH");
-    const hasUnknown = astResults.some((r) => r.verdict === "NEEDS_OWNER_VERIFICATION");
+    const deterministicBlock = astResults.some(
+      (r) => (r.deterministicVerdict ?? r.verdict) === "BLOCK"
+    );
+    const deterministicUnknown = astResults.some(
+      (r) => (r.deterministicVerdict ?? r.verdict) === "NEEDS_OWNER_VERIFICATION"
+    );
+    const aiMajorIssues = aiIssues.filter(
+      (i) => i.severity === "CRITICAL" || i.severity === "HIGH"
+    );
+    const hasBlock = deterministicBlock || aiMajorIssues.length > 0;
+    const hasUnknown = deterministicUnknown;
+
+    console.log(
+      `[InvariantGate] Deterministic Gate: ${
+        deterministicBlock ? "BLOCK" : deterministicUnknown ? "NEEDS_OWNER_VERIFICATION" : "APPROVE"
+      } · AI Advisory Major Findings: ${aiMajorIssues.length}`
+    );
 
     if (postReview && githubRepo && prNumber > 0 && token && commitSha) {
       const summaryBody = combineEvaluationMarkdown(

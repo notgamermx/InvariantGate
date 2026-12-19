@@ -496,18 +496,35 @@ export function combineEvaluationMarkdown(
   const failedChecks = checks.filter((c) => c.status === "FAIL").length;
   const warnChecks = checks.filter((c) => c.status === "WARN").length;
 
-  const hasBlock = results.some((r) => r.verdict === "BLOCK") || majorIssues.length > 0;
-  const hasUnknown = results.some((r) => r.verdict === "NEEDS_OWNER_VERIFICATION");
-  const overall = hasBlock
-    ? "🚫 **CHANGES REQUESTED** — Critical Invariant or Code Review Issue"
-    : hasUnknown
+  const deterministicBlock = results.some((r) => (r.deterministicVerdict ?? r.verdict) === "BLOCK");
+  const deterministicUnknown = results.some(
+    (r) => (r.deterministicVerdict ?? r.verdict) === "NEEDS_OWNER_VERIFICATION"
+  );
+  const hasBlock = deterministicBlock || majorIssues.length > 0;
+  const deterministicLabel = deterministicBlock
+    ? `BLOCK (${invariantViolations.length} proven violation(s))`
+    : deterministicUnknown
+    ? "NEEDS_OWNER_VERIFICATION (C6 epistemic escalation)"
+    : "APPROVE (zero deterministic violations)";
+  const aiLabel =
+    issues.length === 0
+      ? "0 advisory findings"
+      : `${majorIssues.length} major, ${minorIssues.length} minor advisory finding(s) (non-proof)`;
+  const overall = deterministicBlock
+    ? "🚫 **CHANGES REQUESTED** — Proven Deterministic Invariant Violation"
+    : deterministicUnknown
     ? "⚠️ **PAUSED (NEEDS OWNER VERIFICATION)** — Epistemic Confidence Gate (C6)"
+    : majorIssues.length > 0
+    ? "🟠 **CHANGES REQUESTED (AI Advisory)** — Major AI Review Finding(s); Zero Deterministic Invariant Violations"
     : "✅ **APPROVED** — All Checked Files Satisfy System Invariants";
 
   const lines = [
     "<!-- invariantgate-check -->",
     `## Review comments — PR #${prNumber}: ${prTitle}`,
     overall,
+    "",
+    `- **Deterministic Gate:** ${deterministicLabel}`,
+    `- **AI Advisory Findings:** ${aiLabel}`,
     "",
   ];
 
@@ -549,11 +566,11 @@ export function combineEvaluationMarkdown(
   lines.push("", `</details>`, "");
 
   const mergeRisk =
-    totalMajor > 0 ? "🔴 **High**" : totalMinor > 0 || hasUnknown ? "🟠 **Medium**" : "🟢 **Low**";
+    totalMajor > 0 ? "🔴 **High**" : totalMinor > 0 || deterministicUnknown ? "🟠 **Medium**" : "🟢 **Low**";
   const archRisk =
     invariantViolations.length > 0
       ? "🔴 **High** (deterministic invariant violation)"
-      : hasUnknown
+      : deterministicUnknown
       ? "🟠 **Medium** (unverified system assumption)"
       : "🟢 **Low**";
 

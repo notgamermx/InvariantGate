@@ -91,10 +91,18 @@ export type SignalKind =
   | "FIELD_CLASSIFICATION"
   | "SAFE_OPTIMIZATION";
 
+export interface ResolvedTruth {
+  active?: Fact;
+  unknown?: Fact;
+  superseded: Fact[];
+  conflictingActive: Fact[];
+  hasConflict: boolean;
+}
+
 export interface ExtractedSignal {
   id: string;
   kind: SignalKind;
-  parser: "tree-sitter" | "text-grounder" | "llm-grounder";
+  parser: "tree-sitter" | "edge-heuristic" | "text-grounder" | "llm-grounder";
   language: string;
   filePath: string;
   line: number;
@@ -200,6 +208,9 @@ export interface EvaluationResult {
   language: "typescript" | "javascript" | "java" | "yaml" | "rust" | "python" | "go" | "text";
   diffCode: string;
   verdict: GateVerdict;
+  deterministicVerdict?: GateVerdict;
+  reviewRecommendation?: "APPROVE" | "COMMENT" | "REQUEST_CHANGES";
+  reviewRecommendationReason?: string;
   summary: string;
   aiSummary?: string;
   aiModel?: string;

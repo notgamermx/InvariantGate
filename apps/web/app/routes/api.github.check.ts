@@ -209,9 +209,24 @@ export async function action({ request, context }: ActionFunctionArgs) {
       return "text";
     };
 
-    // Attach persisted AI review metadata to AST-evaluated results as well
+    // Attach persisted AI review metadata + explicit separation of deterministic proof vs AI advisory recommendation
     for (const r of results) {
       const fileIssues = aiIssues.filter((i) => i.path === r.filePath);
+      const detVerdict = r.deterministicVerdict ?? r.verdict;
+      const fileMajorAi = fileIssues.filter(
+        (i) => i.severity === "CRITICAL" || i.severity === "HIGH"
+      );
+      r.deterministicVerdict = detVerdict;
+      r.reviewRecommendation =
+        detVerdict === "BLOCK" || fileMajorAi.length > 0 ? "REQUEST_CHANGES" : "COMMENT";
+      r.reviewRecommendationReason =
+        detVerdict === "BLOCK"
+          ? `Deterministic invariant violation(s): ${r.violations.map((v) => v.invariantCode).join(", ")}`
+          : fileMajorAi.length > 0
+          ? `AI advisory finding(s) (${fileMajorAi.length} major) — deterministic gate returned ${detVerdict}.`
+          : detVerdict === "NEEDS_OWNER_VERIFICATION"
+          ? "Paused pending CODEOWNERS verification of unknown/conflicting truth fact(s)."
+          : "Zero deterministic invariant violations or major AI findings.";
       r.aiSummary = aiSummary;
       r.aiModel = aiRan ? aiModel : undefined;
       r.aiWalkthrough = aiWalkthrough;
@@ -241,7 +256,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
       const evaluatedAt = new Date().toISOString();
       for (const file of files.slice(0, 10)) {
         const fileIssues = aiIssues.filter((i) => i.path === file.filename);
-        const hasBlock = fileIssues.some(
+        const fileMajorAi = fileIssues.filter(
           (i) => i.severity === "CRITICAL" || i.severity === "HIGH"
         );
         const fallbackEval: EvaluationResult = {
@@ -255,7 +270,13 @@ export async function action({ request, context }: ActionFunctionArgs) {
           filePath: file.filename,
           language: file.language ?? detectDisplayLanguage(file.filename),
           diffCode: file.patch || file.content || "(No text diff available for this file)",
-          verdict: hasBlock ? "BLOCK" : "APPROVE",
+          verdict: "APPROVE",
+          deterministicVerdict: "APPROVE",
+          reviewRecommendation: fileMajorAi.length > 0 ? "REQUEST_CHANGES" : "COMMENT",
+          reviewRecommendationReason:
+            fileMajorAi.length > 0
+              ? `AI advisory finding(s) (${fileMajorAi.length} major) — no deterministic AST invariant check applied to this file type.`
+              : "No blocking invariant or AI review findings.",
           summary:
             aiSummary ||
             `Reviewed ${file.filename} from ${repo}#${pr.number} (${fileIssues.length} AI finding(s)).`,
@@ -361,9 +382,13 @@ export async function action({ request, context }: ActionFunctionArgs) {
         fixAllPrompt,
         reviewMeta
       );
-      const hasBlock =
-        results.some((r) => r.verdict === "BLOCK") ||
-        aiIssues.some((i) => i.severity === "CRITICAL" || i.severity === "HIGH");
+      const deterministicBlock = results.some(
+        (r) => (r.deterministicVerdict ?? r.verdict) === "BLOCK"
+      );
+      const aiMajorIssues = aiIssues.filter(
+        (i) => i.severity === "CRITICAL" || i.severity === "HIGH"
+      );
+      const hasBlock = deterministicBlock || aiMajorIssues.length > 0;
 
       try {
         const posted = await postGitHubPullRequestReview({
@@ -397,8 +422,32 @@ export async function action({ request, context }: ActionFunctionArgs) {
       await supabase.from("evaluations").upsert(rows, { onConflict: "id" });
     }
 
+    const deterministicVerdict = results.some(
+      (r) => (r.deterministicVerdict ?? r.verdict) === "BLOCK"
+    )
+      ? "BLOCK"
+      : results.some((r) => (r.deterministicVerdict ?? r.verdict) === "NEEDS_OWNER_VERIFICATION")
+      ? "NEEDS_OWNER_VERIFICATION"
+      : "APPROVE";
+    const aiMajorCount = aiIssues.filter(
+      (i) => i.severity === "CRITICAL" || i.severity === "HIGH"
+    ).length;
+    const reviewRecommendation =
+      deterministicVerdict === "BLOCK" || aiMajorCount > 0 ? "REQUEST_CHANGES" : "COMMENT";
+    const reviewRecommendationReason =
+      deterministicVerdict === "BLOCK"
+        ? "Proven deterministic invariant violation."
+        : aiMajorCount > 0
+        ? `AI advisory findings (${aiMajorCount} major); deterministic gate returned ${deterministicVerdict}.`
+        : deterministicVerdict === "NEEDS_OWNER_VERIFICATION"
+        ? "Paused pending owner verification of unknown/conflicting facts."
+        : "No blocking violations or major AI findings.";
+
     return Response.json(
       {
+        deterministicVerdict,
+        reviewRecommendation,
+        reviewRecommendationReason,
         evaluations: results,
         allEvaluations: await store.getRecentEvaluations(50),
         snapshot: await store.getSnapshot(),

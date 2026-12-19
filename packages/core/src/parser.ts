@@ -1,6 +1,7 @@
 import path from "node:path";
 import { createRequire } from "node:module";
 import Parser from "web-tree-sitter";
+import { extractTtlInfo } from "./edgeParser.js";
 import type { ExtractedSignal } from "./types.js";
 
 const require = createRequire(import.meta.url);
@@ -88,7 +89,7 @@ export async function parseCodeSignals(
         signals.push({
           id: `sig-${seq++}`,
           kind: "REPLICA_CONFIG",
-          parser: "tree-sitter",
+          parser: "edge-heuristic",
           language: "yaml",
           filePath,
           line: i + 1,
@@ -118,8 +119,7 @@ export async function parseCodeSignals(
         // 1. Detect Redis / Cache writes: redis.setex(key, ttl, payload) or cache.set(...)
         if (/(redis|cache)\.(setex|set|psetex)\b/i.test(fnText)) {
           const enclosing = findEnclosingFunctionName(node);
-          const ttlMatch = argsText.match(/,\s*(\d+)\s*,/) ?? argsText.match(/ttl\s*:\s*(\d+)/i);
-          const ttlSeconds = ttlMatch ? Number(ttlMatch[1]) : 300;
+          const ttlInfo = extractTtlInfo(argsText, `${enclosing.bodyText}\n${code}`, fnText);
           const keyMentionsPublicProfile = /public_profile/i.test(enclosing.bodyText);
           const cachesAuthFields =
             /role_permissions|permissions|auth_critical|org_scopes|acl/i.test(enclosing.bodyText) &&
@@ -137,7 +137,8 @@ export async function parseCodeSignals(
             snippet: node.text,
             metadata: {
               callee: fnText,
-              ttlSeconds,
+              ttlSeconds: ttlInfo.ttlSeconds,
+              ttlSource: ttlInfo.ttlSource,
               enclosingFunction: enclosing.name,
               cachesAuthFields,
               publicProfileOnly: keyMentionsPublicProfile,
