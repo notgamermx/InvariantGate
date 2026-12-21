@@ -51,6 +51,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
       prNumber?: number;
       token?: string;
       postComment?: boolean;
+      externalPrDryRun?: boolean;
       aiBaseUrl?: string;
       aiApiKey?: string;
       aiModel?: string;
@@ -352,7 +353,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
     let reviewUrl: string | undefined;
     let inlineCount = 0;
     let postError: string | undefined;
-    if (body.postComment && token) {
+    const repoOwner = repo.split("/")[0]?.toLowerCase() ?? "";
+    const isOutsideProfile = Boolean(user?.login && repoOwner !== user.login.toLowerCase());
+    const dryRunProtected = Boolean(body.externalPrDryRun && (isOutsideProfile || !user?.login));
+    if (body.postComment && token && !dryRunProtected) {
       const inlineComments: Array<{ path: string; line: number; body: string }> = [];
       for (const r of results) {
         for (const v of r.violations) {

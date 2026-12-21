@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   CheckCircle2,
   FolderSearch,
+  GitPullRequest,
+  Globe,
   Loader2,
   RefreshCw,
   Search,
+  ShieldCheck,
   Sparkles,
   Trash2,
   XCircle,
@@ -12,12 +15,20 @@ import {
 } from "lucide-react";
 
 interface SettingsPageProps {
+  userLogin?: string;
   aiBaseUrl: string;
   aiModel: string;
   aiApiKey: string;
   onChangeBaseUrl: (v: string) => void;
   onChangeModel: (v: string) => void;
   onChangeApiKey: (v: string) => void;
+  externalPrMode: boolean;
+  onChangeExternalPrMode: (v: boolean) => void;
+  externalPrDryRun: boolean;
+  onChangeExternalPrDryRun: (v: boolean) => void;
+  externalGitHubToken: string;
+  onChangeExternalGitHubToken: (v: string) => void;
+  onOpenExternalPr: () => void;
   onSave: () => void;
   onScanRepo: () => void;
   onClearDb: () => void;
@@ -62,12 +73,20 @@ function detectProviderFromKey(apiKey: string): { label: string; baseUrl: string
 }
 
 export default function SettingsPage({
+  userLogin,
   aiBaseUrl,
   aiModel,
   aiApiKey,
   onChangeBaseUrl,
   onChangeModel,
   onChangeApiKey,
+  externalPrMode,
+  onChangeExternalPrMode,
+  externalPrDryRun,
+  onChangeExternalPrDryRun,
+  externalGitHubToken,
+  onChangeExternalGitHubToken,
+  onOpenExternalPr,
   onSave,
   onScanRepo,
   onClearDb,
@@ -402,6 +421,95 @@ export default function SettingsPage({
           >
             Save Settings
           </button>
+        </div>
+      </div>
+
+      {/* External PR Checking (Repos Outside Your Profile) */}
+      <div className="rounded-xl border border-[#24242B] bg-[#16161A] p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Globe className="h-4 w-4 text-[#F97316]" />
+              <h2 className="text-base font-semibold text-white">
+                External PR Mode (Repos Outside Your Profile)
+              </h2>
+            </div>
+            <p className="text-xs text-[#9A9AA3] leading-relaxed">
+              Check pull requests on external, fork, or organization repositories not listed under{" "}
+              <span className="font-mono text-[#D4D4D8]">
+                {userLogin ? `@${userLogin}` : "your GitHub profile"}
+              </span>{" "}
+              to inspect for issues safely.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenExternalPr}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#222229] hover:bg-[#2C2C35] text-xs font-medium text-white transition shrink-0"
+          >
+            <GitPullRequest className="h-3.5 w-3.5 text-[#F97316]" />
+            Check External PR
+          </button>
+        </div>
+
+        <div className="space-y-3">
+          <label className="flex items-start justify-between gap-4 p-3.5 rounded-lg border border-[#24242C] bg-[#111115] cursor-pointer">
+            <div className="space-y-0.5">
+              <div className="text-xs font-medium text-white">
+                Default Check PR tab to External PR URL input
+              </div>
+              <div className="text-[11px] text-[#8E8E98]">
+                Opens the Check GitHub PR form directly on the manual URL / owner/repo input instead
+                of your profile repository dropdown.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={externalPrMode}
+              onChange={(e) => onChangeExternalPrMode(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-[#34343E] bg-[#0F0F12] accent-[#F97316] shrink-0"
+            />
+          </label>
+
+          <label className="flex items-start justify-between gap-4 p-3.5 rounded-lg border border-[#24242C] bg-[#111115] cursor-pointer">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-white">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#4CC38A]" />
+                Dry-run only for external PRs (Recommended)
+              </div>
+              <div className="text-[11px] text-[#8E8E98]">
+                Automatically blocks posting comments to GitHub when the repository owner is not{" "}
+                <span className="font-mono text-[#D4D4D8]">
+                  {userLogin ? `@${userLogin}` : "your account"}
+                </span>
+                . Runs full issue detection locally so you can verify your PR safely.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={externalPrDryRun}
+              onChange={(e) => onChangeExternalPrDryRun(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-[#34343E] bg-[#0F0F12] accent-[#F97316] shrink-0"
+            />
+          </label>
+
+          <div className="space-y-1 pt-1">
+            <label className="font-mono text-[11px] text-[#A1A1AA]">
+              EXTERNAL_GITHUB_TOKEN (Optional · Session only)
+            </label>
+            <input
+              type="password"
+              placeholder="ghp_... / github_pat_... (only needed for private external repos)"
+              value={externalGitHubToken}
+              onChange={(e) => onChangeExternalGitHubToken(e.target.value)}
+              className="w-full h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white placeholder-[#5E5E68]"
+            />
+            <p className="text-[11px] text-[#7E7E87]">
+              Public external PRs work without any token. Stored in sessionStorage only and cleared
+              when you close the tab.
+            </p>
+          </div>
         </div>
       </div>
 

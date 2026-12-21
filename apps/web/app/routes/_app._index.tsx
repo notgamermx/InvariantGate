@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { EvaluationResult } from "@invariantgate/core/edge";
-import { ArrowUpRight, GitPullRequest, LayoutGrid, MessageSquare } from "lucide-react";
+import { ArrowUpRight, GitPullRequest, Globe, LayoutGrid, MessageSquare, ShieldCheck } from "lucide-react";
 import DiffViewer from "~/components/DiffViewer";
 import PrReviewChat from "~/components/PrReviewChat";
 import ReviewSummaryCard from "~/components/ReviewSummaryCard";
@@ -23,11 +23,15 @@ export default function ReviewIndexRoute() {
     aiBaseUrl,
     aiModel,
     aiApiKey,
+    externalPrMode,
+    externalPrDryRun,
+    externalGitHubToken,
     setNotice,
   } = useAppLayout();
 
   const [searchParams, setSearchParams] = useSearchParams();
   const isCheckTab = searchParams.get("tab") === "check" || evaluations.length === 0;
+  const forceExternalParam = searchParams.get("mode") === "external";
 
   const selectedEval =
     evaluations.find((e) => e.id === selectedEvalId) ?? evaluations[0] ?? null;
@@ -47,7 +51,27 @@ export default function ReviewIndexRoute() {
   const [ghPrNumber, setGhPrNumber] = useState("");
   const [ghToken, setGhToken] = useState("");
   const [postComment, setPostComment] = useState(false);
-  const [manualRepoMode, setManualRepoMode] = useState(false);
+  const [manualRepoMode, setManualRepoMode] = useState(
+    () => forceExternalParam || externalPrMode
+  );
+
+  useEffect(() => {
+    if (forceExternalParam || externalPrMode) {
+      setManualRepoMode(true);
+    }
+  }, [forceExternalParam, externalPrMode]);
+
+  const normalizedOwner = ghRepo.trim().includes("/")
+    ? ghRepo
+        .trim()
+        .replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, "")
+        .split("/")[0]
+        ?.toLowerCase() ?? ""
+    : "";
+  const isExternalRepo =
+    manualRepoMode &&
+    (!user?.login || (Boolean(normalizedOwner) && normalizedOwner !== user.login.toLowerCase()));
+  const dryRunBlockedPost = Boolean(isExternalRepo && externalPrDryRun);
   const [userRepos, setUserRepos] = useState<
     Array<{ id: number; fullName: string; isPrivate: boolean }>
   >([]);
@@ -146,14 +170,19 @@ export default function ReviewIndexRoute() {
     setNotice(null);
     try {
       const useAi = Boolean(aiApiKey.trim() || /localhost|127\.0\.0\.1/i.test(aiBaseUrl));
+      const effectiveToken = manualRepoMode
+        ? ghToken.trim() || externalGitHubToken.trim() || undefined
+        : ghToken.trim() || undefined;
+      const effectivePostComment = dryRunBlockedPost ? false : postComment;
       const res = await fetch("/api/github/check", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           repo: ghRepo.trim(),
           prNumber: Number(ghPrNumber),
-          token: ghToken.trim() || undefined,
-          postComment,
+          token: effectiveToken,
+          postComment: effectivePostComment,
+          externalPrDryRun,
           aiBaseUrl: useAi ? aiBaseUrl.trim() : undefined,
           aiApiKey: aiApiKey.trim() || undefined,
           aiModel: useAi ? aiModel.trim() : undefined,
@@ -324,6 +353,45 @@ export default function ReviewIndexRoute() {
             </div>
 
             <form onSubmit={handleCheckGitHubPr} className="space-y-3">
+              {hasOAuthGitHubToken && (
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#0F0F12] border border-[#24242C]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualRepoMode(false);
+                      if (userRepos.length > 0 && !userRepos.some((r) => r.fullName === ghRepo)) {
+                        setGhRepo(userRepos[0].fullName);
+                      }
+                    }}
+                    className={`h-7 rounded-md text-xs font-medium transition ${
+                      !manualRepoMode
+                        ? "bg-[#22222A] text-white"
+                        : "text-[#8E8E98] hover:text-white"
+                    }`}
+                  >
+                    My Profile Repos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualRepoMode(true);
+                      if (userRepos.some((r) => r.fullName === ghRepo)) {
+                        setGhRepo("");
+                        setGhPrNumber("");
+                      }
+                    }}
+                    className={`h-7 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition ${
+                      manualRepoMode
+                        ? "bg-[#22222A] text-white"
+                        : "text-[#8E8E98] hover:text-white"
+                    }`}
+                  >
+                    <Globe className="h-3 w-3 text-[#F97316]" />
+                    External PR
+                  </button>
+                </div>
+              )}
+
               {hasOAuthGitHubToken && !manualRepoMode ? (
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between text-[11px]">
@@ -331,13 +399,6 @@ export default function ReviewIndexRoute() {
                       <span className="h-1.5 w-1.5 rounded-full bg-[#30A46C]" />
                       Connected as @{user?.login ?? "github"}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setManualRepoMode(true)}
-                      className="text-[#8E8E98] hover:text-white transition"
-                    >
-                      Enter URL manually
-                    </button>
                   </div>
 
                   <div className="space-y-1">
@@ -394,22 +455,10 @@ export default function ReviewIndexRoute() {
                 </div>
               ) : (
                 <>
-                  {hasOAuthGitHubToken && (
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => setManualRepoMode(false)}
-                        className="text-[11px] text-[#8E8E98] hover:text-white transition"
-                      >
-                        ← Pick from my GitHub repos
-                      </button>
-                    </div>
-                  )}
-
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <input
                       type="text"
-                      placeholder="owner/repo or GitHub PR URL"
+                      placeholder="owner/repo or https://github.com/owner/repo/pull/123"
                       value={ghRepo}
                       onChange={(e) => handleRepoInputChange(e.target.value)}
                       className="sm:col-span-2 h-9 px-3 rounded-lg bg-[#0F0F12] border border-[#2A2A32] focus:border-[#52525E] focus:outline-none font-mono text-xs text-white placeholder-[#5E5E68]"
@@ -423,7 +472,16 @@ export default function ReviewIndexRoute() {
                     />
                   </div>
 
-                  {!hasOAuthGitHubToken && (
+                  {manualRepoMode && externalGitHubToken.trim() && (
+                    <div className="text-[11px] font-mono text-[#4CC38A] flex items-center justify-between">
+                      <span>Using External GitHub Token from Settings (session)</span>
+                      <Link to="/settings" className="text-[#8E8E98] hover:text-white underline">
+                        Change
+                      </Link>
+                    </div>
+                  )}
+
+                  {!hasOAuthGitHubToken && !externalGitHubToken.trim() && (
                     <div className="space-y-2">
                       <input
                         type="password"
@@ -470,13 +528,38 @@ export default function ReviewIndexRoute() {
                 </div>
               )}
 
+              {dryRunBlockedPost && (
+                <div className="p-2.5 rounded-lg border border-[#30A46C]/35 bg-[#30A46C]/10 text-[11.5px] text-[#8CE0B4] flex items-start justify-between gap-2">
+                  <span className="inline-flex items-start gap-1.5">
+                    <ShieldCheck className="h-3.5 w-3.5 text-[#4CC38A] shrink-0 mt-0.5" />
+                    <span>
+                      <strong>External PR Dry-Run Active:</strong> Inspecting this external PR for
+                      issues locally only — comments will not be posted to GitHub.
+                    </span>
+                  </span>
+                  <Link
+                    to="/settings"
+                    className="underline text-white whitespace-nowrap shrink-0 hover:text-[#F97316]"
+                  >
+                    Settings
+                  </Link>
+                </div>
+              )}
+
               <div className="flex items-center justify-between pt-1">
-                <label className="inline-flex items-center gap-2 text-xs text-[#A1A1AA] select-none cursor-pointer">
+                <label
+                  className={`inline-flex items-center gap-2 text-xs select-none ${
+                    dryRunBlockedPost
+                      ? "text-[#6E6E77] cursor-not-allowed"
+                      : "text-[#A1A1AA] cursor-pointer"
+                  }`}
+                >
                   <input
                     type="checkbox"
-                    checked={postComment}
+                    checked={dryRunBlockedPost ? false : postComment}
+                    disabled={dryRunBlockedPost}
                     onChange={(e) => setPostComment(e.target.checked)}
-                    className="rounded border-[#34343E] bg-[#0F0F12]"
+                    className="rounded border-[#34343E] bg-[#0F0F12] disabled:opacity-40"
                   />
                   Post inline PR review to GitHub
                 </label>

@@ -143,6 +143,12 @@ export interface AppLayoutContext {
   setAiModel: React.Dispatch<React.SetStateAction<string>>;
   aiApiKey: string;
   setAiApiKey: React.Dispatch<React.SetStateAction<string>>;
+  externalPrMode: boolean;
+  setExternalPrMode: React.Dispatch<React.SetStateAction<boolean>>;
+  externalPrDryRun: boolean;
+  setExternalPrDryRun: React.Dispatch<React.SetStateAction<boolean>>;
+  externalGitHubToken: string;
+  setExternalGitHubToken: React.Dispatch<React.SetStateAction<string>>;
   scanning: boolean;
   handleScanLocalRepo: () => Promise<void>;
   handleClearDb: () => Promise<void>;
@@ -216,6 +222,11 @@ export default function AppLayout() {
   const [aiApiKey, setAiApiKey] = useState<string>("");
   const [aiHydrated, setAiHydrated] = useState<boolean>(false);
 
+  // External PR checking settings (repos outside user's GitHub profile)
+  const [externalPrMode, setExternalPrMode] = useState<boolean>(false);
+  const [externalPrDryRun, setExternalPrDryRun] = useState<boolean>(true);
+  const [externalGitHubToken, setExternalGitHubToken] = useState<string>("");
+
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem("invariantgate_ai_provider");
@@ -242,6 +253,22 @@ export default function AppLayout() {
       }
       const sessionKey = window.sessionStorage.getItem("invariantgate_ai_key");
       if (sessionKey) setAiApiKey(sessionKey);
+
+      const savedExt = window.localStorage.getItem("invariantgate_external_pr");
+      if (savedExt) {
+        const parsedExt = JSON.parse(savedExt) as {
+          externalPrMode?: boolean;
+          externalPrDryRun?: boolean;
+        };
+        if (typeof parsedExt.externalPrMode === "boolean") {
+          setExternalPrMode(parsedExt.externalPrMode);
+        }
+        if (typeof parsedExt.externalPrDryRun === "boolean") {
+          setExternalPrDryRun(parsedExt.externalPrDryRun);
+        }
+      }
+      const sessionExtToken = window.sessionStorage.getItem("invariantgate_external_gh_token");
+      if (sessionExtToken) setExternalGitHubToken(sessionExtToken);
     } catch {
       // ignore storage errors
     } finally {
@@ -261,10 +288,27 @@ export default function AppLayout() {
       } else {
         window.sessionStorage.removeItem("invariantgate_ai_key");
       }
+      window.localStorage.setItem(
+        "invariantgate_external_pr",
+        JSON.stringify({ externalPrMode, externalPrDryRun })
+      );
+      if (externalGitHubToken) {
+        window.sessionStorage.setItem("invariantgate_external_gh_token", externalGitHubToken);
+      } else {
+        window.sessionStorage.removeItem("invariantgate_external_gh_token");
+      }
     } catch {
       // ignore
     }
-  }, [aiHydrated, aiBaseUrl, aiModel, aiApiKey]);
+  }, [
+    aiHydrated,
+    aiBaseUrl,
+    aiModel,
+    aiApiKey,
+    externalPrMode,
+    externalPrDryRun,
+    externalGitHubToken,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -374,6 +418,12 @@ export default function AppLayout() {
     setAiModel,
     aiApiKey,
     setAiApiKey,
+    externalPrMode,
+    setExternalPrMode,
+    externalPrDryRun,
+    setExternalPrDryRun,
+    externalGitHubToken,
+    setExternalGitHubToken,
     scanning,
     handleScanLocalRepo,
     handleClearDb,
